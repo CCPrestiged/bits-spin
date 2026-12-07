@@ -50,6 +50,14 @@ Rules this file implements
                        table: every spin with its result, fragments, what is owed, the biggest
                        win. Both doors call player_stats(), so they cannot disagree, and the
                        player's door takes no uid, so it only ever answers for itself
+* quests             = seven rooms, matched from the battle's name, and seven tiers matched
+                       from the hierarchical title in the bank. Six quests plus a monument a
+                       tier: points in one battle, points in total, days or battles with
+                       points, runs of them, and a Fibonacci ladder. Nothing looks at a rating
+                       or a win rate, so nothing can be sandbagged. A player enters a battle
+                       id, Lichess is asked for the score, and claiming recomputes the lot
+* the XP pass        = 40 levels fed only by quest XP, paid by hand, and rewards that arrive
+                       quickly at the start, thin out in the middle and get heavy at the end
 * reload before the spin settles = the wager is gone, the sweep keeps it
 * admin              = the Lichess account in BS_ADMIN_LICHESS (CC_Prestiged)
 
@@ -66,6 +74,7 @@ import io
 import json
 import os
 import secrets
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -2411,7 +2420,8 @@ def index_page(user, payload, delta):
           .replace("__CODES__", json_for_script(EMOJI_CODES)))
     # The stats card is for everyone, the admin link is not. Both sit on the right, the same
     # way round on every page.
-    nav = ('<button class="btn" id=mystats type=button>My stats</button>'
+    nav = ('<a class=btn href="/quests">Quests</a>'
+           '<button class="btn" id=mystats type=button>My stats</button>'
            + ('<a class=btn href="/admin">Admin</a>' if is_admin(user) else ""))
     rank = user.bank_rank or ""
     multi = payload["multi"]
@@ -2786,7 +2796,8 @@ def admin_page(rows, prizes, meta):
     return page("""
 <header class=top><div class=brand>Real Humans \u00b7 <b>admin</b></div>
 <div class=spacer></div><span class=pill>%s players in the bank</span>
-<span class=pill>read %s</span><button class="btn" id=mystats type=button>My stats</button><a class=btn href="/">Site</a></header>
+<span class=pill>read %s</span><button class="btn" id=mystats type=button>My stats</button>
+<a class=btn href="/quests">Quests</a><a class=btn href="/">Site</a></header>
 <div class=card style="margin-bottom:18px">
   <div class=lab>Since your last update</div>
   <p class=hint>Everything you have to do is in one file: <b>Deltas + prizes</b>. Type each
@@ -2817,6 +2828,7 @@ def admin_page(rows, prizes, meta):
     onsubmit="return confirm('Set the Wheel III pot back to zero?')"><button>Reset jackpot</button></form>
   %s
 </div>
+%s
 <div class="card" style="margin-bottom:18px"><div class=lab>Prize obligations</div>
   <p class=hint>The three logo prizes and every booster and token won on any wheel, owed since
   the last <b>Mark applied</b>. Fragments are not here on purpose: they are the player's for
@@ -2831,7 +2843,8 @@ def admin_page(rows, prizes, meta):
 <footer>Admin is the Lichess account @CC_Prestiged.</footer>
 <script>%s</script>
 """ % (meta["bank_players"], esc(meta["bank_synced_at"] or "never"), f"{meta['jackpot']:,}",
-       unlock_btn, cleared_note, prize_head, prize_body, player_head, body, SORT_JS)
+       unlock_btn, meta["quests"], cleared_note, prize_head, prize_body, player_head, body,
+       SORT_JS)
              + STATS_MODAL + ADMIN_PLAYER_JS, wheel=0)   # the admin keeps the old gold accent
 
 # The stats card. One modal, built by one endpoint, shown on both pages: the admin opens it
@@ -2943,7 +2956,9 @@ color:var(--muted);line-height:1.5}
       ['Spins', money(s.spins)], ['Collected', money(s.collected)],
       ['Left early', money(s.forfeited)], ['Staked', money(s.staked)],
       ['Paid back', money(s.won)], ['Net', money(s.won - s.staked)],
-      ['Biggest win', money(s.best)]
+      ['Biggest win', money(s.best)],
+      ['Quest XP', money(d.quests ? d.quests.xp : 0)],
+      ['Quests claimed', money(d.quests ? d.quests.claimed : 0)]
     ].map(function(p){
       return '<div><span>' + p[0] + '</span><b>' + p[1] + '</b></div>';
     }).join('');
@@ -3056,6 +3071,1108 @@ MY_STATS_JS = """
 })();
 </script>
 """
+
+
+# ===================================================================================== quests
+# Seven rooms, seven tiers, six quests a tier and one monument per room.
+#
+# The unit of a quest is points, the score Lichess shows for a battle. Nothing here looks at an
+# opponent, a rating or a win rate: a quest asks what you scored, on how many days, and how
+# often in a row, so nobody can sandbag or farm a weak field to finish one. That is also why
+# the thresholds are multiples of each room's own pace (what a regular member actually scores
+# there) rather than one number for all seven rooms.
+QUEST_ROOMS = [
+    {"key": "ultra", "name": "Ultrabullet", "unit": "day", "pace": 25,
+     "match": ("ultra",), "blurb": "Fifteen minutes of reflexes. Points come fast here."},
+    {"key": "rl", "name": "Rapid League", "unit": "battle", "pace": 15,
+     "match": ("rapid league",), "blurb": "The numbered league editions, one at a time."},
+    {"key": "bundes", "name": "Bundesliga", "unit": "battle", "pace": 12,
+     "match": ("bundesliga",), "blurb": "League fixtures, one match day at a time."},
+    {"key": "lmao", "name": "LMAO", "unit": "day", "pace": 12,
+     "match": ("lmao",), "blurb": "Day and night, every day. The oldest habit in the team."},
+    {"key": "gp", "name": "GP", "unit": "day", "pace": 10,
+     "match": ("gp chess", "grand prix"), "blurb": "Grand Prix days and nights."},
+    {"key": "rapid8", "name": "Rapid 8+0", "unit": "day", "pace": 12,
+     "match": ("rapid 8+0", "8+0"), "blurb": "Eight and zero, the long grind."},
+    {"key": "frcc", "name": "FRCC", "unit": "battle", "pace": 12,
+     "match": ("frcc",), "blurb": "The club nights."},
+]
+QUEST_ROOM_KEYS = [r["key"] for r in QUEST_ROOMS]
+QUEST_ROOM = {r["key"]: r for r in QUEST_ROOMS}
+QUEST_TEAM = env("BS_TEAM_ID", "real-humans")
+LICHESS_API = "https://lichess.org/api"
+
+# From the hierarchical title in the BITS Bank (column L). Patriarch and Ancestor sit between
+# Elder and Immortal Disciple on the ladder, so they ride with Elder; anything the sheet does
+# not recognise is tier 1, which never unlocks anything above the bottom.
+QUEST_TIERS = [
+    {"t": 1, "name": "Aspirant", "long": "Aspirant, Outer and Inner Member", "from": 0, "to": 2},
+    {"t": 2, "name": "Core Member", "long": "Core Member and Steward", "from": 3, "to": 4},
+    {"t": 3, "name": "Manager", "long": "Manager and Grand Manager", "from": 5, "to": 5},
+    {"t": 4, "name": "Leader", "long": "Leader", "from": 6, "to": 6},
+    {"t": 5, "name": "Elder", "long": "Elder, Patriarch and Ancestor", "from": 7, "to": 9},
+    {"t": 6, "name": "Immortal Disciple", "long": "Immortal Disciple", "from": 10, "to": 10},
+    {"t": 7, "name": "Heavenly Guardian", "long": "Heavenly Guardian and above",
+     "from": 11, "to": 99},
+]
+QUEST_TIER_NAME = {b["t"]: b["name"] for b in QUEST_TIERS}
+
+ARCH = [
+    {"key": "peak", "pay": 1.0, "xp": 120, "kind": "peak", "name": "Biggest night",
+     "line": "score %s points in one battle"},
+    {"key": "total", "pay": 1.0, "xp": 150, "kind": "total", "name": "The long haul",
+     "line": "score %s points in this room, all of it counting"},
+    {"key": "count", "pay": 1.0, "xp": 180, "kind": "count", "name": "Showing up",
+     "line": "score points on %s %s"},
+    {"key": "streak", "pay": 1.3, "xp": 250, "kind": "streak", "name": "Unbroken",
+     "line": "%s %s in a row with points"},
+    {"key": "row", "pay": 1.4, "xp": 300, "kind": "row", "name": "Back to back",
+     "line": "%s %s in a row with at least %s points"},
+    {"key": "fib", "pay": 2.2, "xp": 600, "kind": "fib", "name": "The ladder",
+     "line": "a run of %s %s that climbs 1, 1, 2, 3, 5, 8, 13…"},
+]
+MEGA = {"pay": 8.0, "xp": 2000}
+MEGA_LINE = "score %s points here, on %s %s, with %s %s in a row"
+
+ROOM_NAMES = {
+    "ultra": {"peak": "Fastest finger", "total": "The blur", "count": "Days of blur",
+              "streak": "Unbroken blur", "row": "Blur streak", "fib": "The blur ladder",
+              "mega": "The Ultrabullet Monument"},
+    "rl": {"peak": "League night", "total": "Season haul", "count": "Editions played",
+           "streak": "Consecutive editions", "row": "Edition streak",
+           "fib": "The league ladder", "mega": "The League Monument"},
+    "bundes": {"peak": "Match day", "total": "Season points", "count": "Match days",
+               "streak": "Unbeaten attendance", "row": "Fixture streak",
+               "fib": "The fixture ladder", "mega": "The Bundesliga Monument"},
+    "lmao": {"peak": "A big night", "total": "The long haul", "count": "Nights out",
+             "streak": "Every night", "row": "Laughing streak", "fib": "The laughing ladder",
+             "mega": "The LMAO Monument"},
+    "gp": {"peak": "Grand day", "total": "Grand total", "count": "Grand days",
+           "streak": "Grand run", "row": "Grand streak", "fib": "The grand ladder",
+           "mega": "The Grand Monument"},
+    "rapid8": {"peak": "Eight and zero", "total": "The slow burn", "count": "Sessions",
+               "streak": "Back to back nights", "row": "Session streak",
+               "fib": "The eight ladder", "mega": "The Eight-Zero Monument"},
+    "frcc": {"peak": "Club night", "total": "Club total", "count": "Club nights",
+             "streak": "Club run", "row": "Club streak", "fib": "The club ladder",
+             "mega": "The Club Monument"},
+}
+
+# Threshold multipliers, one per tier. Everything is read as a multiple of the room's pace,
+# except the counts of days and battles, which are counts.
+PEAK = [0.6, 0.9, 1.2, 1.6, 2.1, 2.7, 3.4]
+TOTAL = [8, 14, 22, 34, 50, 72, 100]
+COUNT_DAY = [3, 5, 8, 12, 17, 24, 32]
+COUNT_BATTLE = [2, 3, 5, 7, 10, 14, 18]
+STREAK_DAY = [2, 3, 4, 5, 7, 9, 11]
+STREAK_BATTLE = [2, 2, 3, 3, 4, 5, 6]
+ROW_N = [2, 3, 3, 4, 4, 5, 5]
+ROW_K = [0.35, 0.45, 0.6, 0.75, 0.95, 1.2, 1.5]
+FIB_LEN_DAY = [4, 5, 6, 7, 8, 9, 10]
+FIB_LEN_BATTLE = [3, 4, 4, 5, 6, 7, 8]
+MEGA_TOTAL = [16, 36, 65, 105, 160, 240, 340]
+MEGA_COUNT_DAY = [8, 13, 20, 29, 41, 56, 74]
+MEGA_COUNT_BATTLE = [4, 7, 10, 15, 21, 29, 38]
+MEGA_STREAK_DAY = [3, 4, 5, 6, 8, 10, 12]
+MEGA_STREAK_BATTLE = [2, 2, 3, 3, 4, 5, 6]
+
+# One purse per tier, times how big the quest is. This is the wheel's scale: a Wheel I spin
+# costs 300 and pays 50-1000, a Wheel III spin costs 30,000. A tier 1 quest is about one Wheel I
+# spin; a tier 7 monument is a dozen Wheel III spins.
+TIER_BITS = [300, 700, 1600, 3600, 8000, 17000, 36000]
+FIB = [1, 1, 2, 3, 5, 8, 13, 21, 34, 55]
+ARCH_ITEMS = {3: {"frag_x2": 1}, 4: {"frag_x2": 2}, 5: {"frag_x3": 2},
+              6: {"frag_x5": 2}, 7: {"frag_x5": 3}}
+MEGA_ITEMS = {1: {}, 2: {}, 3: {"frag_x2": 1}, 4: {"frag_x2": 3},
+              5: {"bits_x2": 1}, 6: {"bits_x3": 1, "frag_x5": 1},
+              7: {"bits_x5": 1, "legacy_token": 1}}
+
+
+def quest_tier(title_index_value) -> int:
+    i = int(title_index_value if title_index_value is not None else -1)
+    if i < 0:
+        return 1
+    for band in QUEST_TIERS:
+        if band["from"] <= i <= band["to"]:
+            return band["t"]
+    return 7
+
+
+def quest_room_of(name) -> str:
+    """Which room a battle belongs to, from its name. Empty when nothing matches."""
+    low = str(name or "").lower()
+    for room in QUEST_ROOMS:
+        for needle in room["match"]:
+            if needle in low:
+                return room["key"]
+    return ""
+
+
+def _qscale(points, pace) -> int:
+    value = points * pace
+    if value >= 1000:
+        return int(round(value / 100.0)) * 100
+    if value >= 100:
+        return int(round(value / 10.0)) * 10
+    return int(round(value))
+
+
+def quest_purse(tier, pay) -> int:
+    bits = TIER_BITS[tier - 1] * pay
+    if bits >= 1000:
+        return int(round(bits / 100.0)) * 100
+    return int(round(bits / 10.0)) * 10
+
+
+def quest_specs(room_key, tier) -> list:
+    """The seven quests of one room at one tier: the six, then the monument."""
+    room = QUEST_ROOM[room_key]
+    pace, daily = room["pace"], room["unit"] == "day"
+    unit = "day" if daily else "battle"
+    t = tier - 1
+    names = ROOM_NAMES[room_key]
+    out = []
+    for arch in ARCH:
+        spec = {"key": "%s.t%d.%s" % (room_key, tier, arch["key"]), "room": room_key,
+                "tier": tier, "arch": arch["key"],
+                "name": "%s · %s" % (names[arch["key"]], QUEST_TIER_NAME[tier]),
+                "kind": arch["kind"], "xp": arch["xp"], "unit": unit,
+                "plural": "days" if daily else "battles",
+                "bits": quest_purse(tier, arch["pay"])}
+        if arch["key"] == "peak":
+            spec["need"] = _qscale(PEAK[t], pace)
+            spec["line"] = arch["line"] % "{:,}".format(spec["need"])
+        elif arch["key"] == "total":
+            spec["need"] = _qscale(TOTAL[t], pace)
+            spec["line"] = arch["line"] % "{:,}".format(spec["need"])
+        elif arch["key"] == "count":
+            spec["need"] = (COUNT_DAY if daily else COUNT_BATTLE)[t]
+            spec["line"] = arch["line"] % (spec["need"], "days" if daily else "battles")
+        elif arch["key"] == "streak":
+            spec["need"] = (STREAK_DAY if daily else STREAK_BATTLE)[t]
+            spec["line"] = arch["line"] % (spec["need"], "days" if daily else "battles")
+        elif arch["key"] == "row":
+            spec["need"] = ROW_N[t]
+            spec["k"] = _qscale(ROW_K[t], pace)
+            spec["line"] = arch["line"] % (spec["need"], "days" if daily else "battles",
+                                           "{:,}".format(spec["k"]))
+        else:
+            length = (FIB_LEN_DAY if daily else FIB_LEN_BATTLE)[t]
+            step = max(1.0, pace / 12.0)
+            spec["need"] = length
+            spec["steps"] = [max(1, int(round(FIB[i] * step))) for i in range(length)]
+            spec["line"] = arch["line"] % (length, "days" if daily else "battles")
+        if tier >= 3 and arch["key"] in ("fib", "row"):
+            spec["items"] = dict(ARCH_ITEMS[tier])
+        out.append(spec)
+    mega = {"key": "%s.t%d.mega" % (room_key, tier), "room": room_key, "tier": tier,
+            "arch": "mega", "name": "%s · %s" % (names["mega"], QUEST_TIER_NAME[tier]),
+            "kind": "mega", "xp": MEGA["xp"], "unit": unit,
+            "plural": "days" if daily else "battles",
+            "bits": quest_purse(tier, MEGA["pay"]),
+            "need_total": _qscale(MEGA_TOTAL[t], pace),
+            "need_count": (MEGA_COUNT_DAY if daily else MEGA_COUNT_BATTLE)[t],
+            "need_streak": (MEGA_STREAK_DAY if daily else MEGA_STREAK_BATTLE)[t],
+            "items": dict(MEGA_ITEMS[tier])}
+    mega["line"] = MEGA_LINE % ("{:,}".format(mega["need_total"]), mega["need_count"],
+                                "days" if daily else "battles",
+                                mega["need_streak"], "days" if daily else "battles")
+    out.append(mega)
+    return out
+
+
+def quest_spec(key):
+    """Find a quest by its key, without trusting the caller for anything else."""
+    parts = str(key or "").split(".")
+    if len(parts) != 3:
+        return None
+    room, tpart, _ = parts
+    if room not in QUEST_ROOM or not tpart.startswith("t") or not tpart[1:].isdigit():
+        return None
+    tier = int(tpart[1:])
+    if not 1 <= tier <= len(QUEST_TIERS):
+        return None
+    for spec in quest_specs(room, tier):
+        if spec["key"] == key:
+            return spec
+    return None
+
+
+def quest_events(rows, unit) -> list:
+    """Fold battles into what a quest counts, oldest first.
+
+    rows are (when, points). A calendar day sums every battle of that day, which is why LMAO
+    Day and Night are one night out rather than two. A battle room keeps each battle apart,
+    because a week means nothing in a league that plays on Sundays.
+    """
+    if unit == "day":
+        totals = {}
+        for when, points in rows:
+            day = when.date()
+            totals[day] = totals.get(day, 0) + int(points or 0)
+        return [(dt.datetime(day.year, day.month, day.day), pts) for day, pts in sorted(totals.items())]
+    return sorted((when, int(points or 0)) for when, points in rows)
+
+
+def quest_have(events, min_points=1, gap=1) -> int:
+    """The longest stretch of events, no more than `gap` days apart, each clearing the bar."""
+    best = cur = 0
+    prev = None
+    for day, points in events:
+        if points >= min_points and (prev is None or (day.date() - prev.date()).days <= gap):
+            cur = cur + 1 if prev is not None else 1
+        elif points >= min_points:
+            cur = 1
+        else:
+            cur = 0
+        best = max(best, cur)
+        prev = day
+    return best
+
+
+def quest_climb(events, steps, gap=1) -> int:
+    """The longest run that climbs a schedule, one step per event."""
+    best = 0
+    for start in range(len(events)):
+        prev, got = None, 0
+        for i in range(start, len(events)):
+            if got >= len(steps):
+                break
+            day, points = events[i]
+            if prev is not None and (day.date() - prev.date()).days > gap:
+                break
+            if points < steps[got]:
+                break
+            got += 1
+            prev = day
+        best = max(best, got)
+    return best
+
+
+def quest_stats(rows, room_key) -> dict:
+    """Everything one room's quests can ask about, from a player's rows."""
+    room = QUEST_ROOM[room_key]
+    gap = 1 if room["unit"] == "day" else 8
+    events = quest_events(rows, room["unit"])
+    return {"points": sum(int(p or 0) for _, p in rows),
+            "best": max([int(p or 0) for _, p in rows] or [0]),
+            "battles": len(rows),
+            "count": sum(1 for _, p in events if p > 0),
+            "longest": quest_have(events, 1, gap),
+            "events": events, "gap": gap}
+
+
+def quest_run(stats, k) -> int:
+    """Longest run of events at or above k, remembered: every tier asks for the same few."""
+    cache = stats.setdefault("_runs", {})
+    if k not in cache:
+        cache[k] = quest_have(stats["events"], k, stats["gap"])
+    return cache[k]
+
+
+def quest_ladder(stats, steps) -> int:
+    cache = stats.setdefault("_ladders", {})
+    key = tuple(steps)
+    if key not in cache:
+        cache[key] = quest_climb(stats["events"], steps, stats["gap"])
+    return cache[key]
+
+
+def mega_met(stats, spec) -> bool:
+    return (stats["points"] >= spec["need_total"]
+            and stats["count"] >= spec["need_count"]
+            and stats["longest"] >= spec["need_streak"])
+
+
+def quest_done(stats, spec) -> bool:
+    if spec["kind"] == "mega":
+        return mega_met(stats, spec)
+    if spec["kind"] == "peak":
+        return stats["best"] >= spec["need"]
+    if spec["kind"] == "total":
+        return stats["points"] >= spec["need"]
+    if spec["kind"] == "count":
+        return stats["count"] >= spec["need"]
+    if spec["kind"] == "streak":
+        return stats["longest"] >= spec["need"]
+    if spec["kind"] == "row":
+        return quest_run(stats, spec["k"]) >= spec["need"]
+    return quest_ladder(stats, spec["steps"]) >= spec["need"]
+
+
+def quest_progress(stats, spec) -> dict:
+    """What the page needs: how far, out of how much, and a line of context."""
+    if spec["kind"] == "mega":
+        pct = int(min(100, min(100.0 * stats["points"] / max(1, spec["need_total"]),
+                               100.0 * stats["count"] / max(1, spec["need_count"]),
+                               100.0 * stats["longest"] / max(1, spec["need_streak"]))))
+        note = "%s / %s points · %s / %s %s · best run %s / %s %s" % (
+            "{:,}".format(stats["points"]), "{:,}".format(spec["need_total"]),
+            stats["count"], spec["need_count"], spec["plural"],
+            stats["longest"], spec["need_streak"], spec["plural"])
+        return {"have": pct, "need": 100, "pct": pct, "note": note,
+                "done": mega_met(stats, spec)}
+    kind = spec["kind"]
+    if kind == "peak":
+        have, note = stats["best"], "your best battle so far"
+    elif kind == "total":
+        have, note = stats["points"], "everything you have scored here"
+    elif kind == "count":
+        have, note = stats["count"], "%s with points so far" % spec["plural"]
+    elif kind == "streak":
+        have, note = stats["longest"], "your longest run so far"
+    elif kind == "row":
+        have = quest_run(stats, spec["k"])
+        note = "longest run at %s points or more: %s" % (spec["k"], have)
+    else:
+        have = quest_ladder(stats, spec["steps"])
+        note = "longest climb so far: %s of %s" % (have, spec["need"])
+    need = int(spec["need"])
+    pct = 100 if need <= 0 else int(min(100, 100.0 * have / need))
+    return {"have": int(have), "need": need, "pct": pct, "note": note, "done": have >= need}
+
+
+# --------------------------------------------------------------------------------- the XP pass
+# Increments grow, so the first levels are a couple of quests and the last ones are months. The
+# good prizes sit at the expensive end, which is the point of the curve.
+def pass_need(level) -> int:
+    return 120 + int(round(65 * (level - 1) ** 1.25))
+
+
+PASS_TOTAL = sum(pass_need(n) for n in range(1, 41))
+PASS_ROWS = [
+    (1, 500, {}, "a first taste"), (2, 500, {}, ""), (3, 700, {"frag_x2": 1}, "a fragment"),
+    (4, 700, {}, ""), (5, 900, {}, ""), (6, 900, {"static_logo": 1}, "a logo"),
+    (7, 1100, {}, ""), (8, 1100, {}, ""), (9, 1300, {"frag_x2": 1}, "a fragment"),
+    (10, 1500, {"moving_logo": 1}, "a logo"), (11, 1300, {}, ""), (12, 1300, {}, ""),
+    (13, 1500, {"frag_x3": 1}, "a fragment"), (14, 1500, {}, ""), (15, 1700, {}, ""),
+    (16, 1700, {"custom_prefix": 1}, "a prefix"), (17, 1900, {}, ""),
+    (18, 1900, {}, ""), (19, 2100, {"frag_x3": 2}, "two fragments"),
+    (20, 2300, {"bits_x2": 1}, "an x2 Booster"), (21, 2500, {}, ""), (22, 2500, {}, ""),
+    (23, 2700, {}, ""), (24, 3000, {"frag_x5": 1}, "a fragment"), (25, 3200, {}, ""),
+    (26, 3500, {"bits_x2": 1}, "an x2 Booster"), (27, 3800, {}, ""), (28, 4200, {}, ""),
+    (29, 4600, {"frag_x5": 2}, "two fragments"), (30, 5000, {"legacy_token": 1}, "a token"),
+    (31, 5500, {}, ""), (32, 6000, {}, ""), (33, 7000, {"bits_x3": 1}, "an x3 Booster"),
+    (34, 8000, {}, ""), (35, 9000, {}, ""), (36, 10000, {"bits_x5": 1}, "an x5 Booster"),
+    (37, 12000, {"frag_x10": 2}, "two fragments"), (38, 14000, {}, ""),
+    (39, 16000, {"legacy_token": 2}, "two tokens"),
+    (40, 20000, {"bits_x5": 1, "legacy_x3": 1}, "the top of the pass"),
+]
+
+
+def pass_table() -> list:
+    out, cumulative = [], 0
+    for level, bits, items, note in PASS_ROWS:
+        need = pass_need(level)
+        cumulative += need
+        out.append({"level": level, "need": need, "at": cumulative, "bits": bits,
+                    "items": dict(items), "note": note})
+    return out
+
+
+def pass_level(xp) -> int:
+    level = 0
+    for row in pass_table():
+        if int(xp or 0) >= row["at"]:
+            level = row["level"]
+        else:
+            break
+    return level
+
+
+# --------------------------------------------------------------------------------- the tables
+class QuestBattle(Base):
+    """One Lichess team battle, as the site has it from the API."""
+    __tablename__ = "quest_battles"
+    id = Column(String(8), primary_key=True)          # the Lichess tournament id
+    room = Column(String(16), index=True)
+    name = Column(String(120))
+    at = Column(DateTime(timezone=True))
+    day = Column(String(10), index=True)              # YYYY-MM-DD, UTC
+    players = Column(Integer, default=0)              # how many of ours were in it
+    total = Column(Integer, default=0)                # what they scored between them
+    added_by = Column(Integer, default=0)
+    created_at = Column(DateTime(timezone=True), default=utcnow)
+
+
+class QuestScore(Base):
+    """One player's score in one battle. The rows a quest is measured from."""
+    __tablename__ = "quest_scores"
+    id = Column(Integer, primary_key=True)
+    battle_id = Column(String(8), index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True)
+    room = Column(String(16), index=True)
+    day = Column(String(10))
+    at = Column(DateTime(timezone=True))
+    points = Column(Integer, default=0)
+
+
+class QuestClaim(Base):
+    __tablename__ = "quest_claims"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, index=True)
+    key = Column(String(48), index=True)
+    bits = Column(BigInteger, default=0)
+    xp = Column(Integer, default=0)
+    at = Column(DateTime(timezone=True), default=utcnow)
+
+
+class XpEvent(Base):
+    __tablename__ = "xp_events"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, index=True)
+    amount = Column(Integer, default=0)
+    reason = Column(String(16))
+    ref = Column(String(48))
+    at = Column(DateTime(timezone=True), default=utcnow)
+
+
+class PassClaim(Base):
+    __tablename__ = "pass_claims"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, index=True)
+    level = Column(Integer)
+    at = Column(DateTime(timezone=True), default=utcnow)
+
+
+# --------------------------------------------------------------------------------- reading
+def quest_tier_of(db, user) -> int:
+    """The tier from the bank's hierarchical title, not from anything the site stores."""
+    row = bank_row(db, user.lichess_id) or {}
+    return quest_tier(title_index(row.get("title", "")))
+
+
+def quest_rows(db, user_id, room) -> list:
+    rows = db.execute(select(QuestScore.at, QuestScore.points)
+                      .where(QuestScore.user_id == user_id, QuestScore.room == room)
+                      .order_by(QuestScore.at)).all()
+    out = []
+    for when, points in rows:
+        if when is None:
+            continue
+        out.append((_aware(when), int(points or 0)))
+    return out
+
+
+def xp_total(db, user_id) -> int:
+    q = select(func.coalesce(func.sum(XpEvent.amount), 0)).where(XpEvent.user_id == user_id)
+    return int(db.execute(q).scalar() or 0)
+
+
+def claims_of(db, user_id) -> dict:
+    rows = db.execute(select(QuestClaim).where(QuestClaim.user_id == user_id)).scalars().all()
+    return {r.key: _aware(r.at).isoformat() if r.at else "" for r in rows}
+
+
+def pass_taken(db, user_id) -> set:
+    rows = db.execute(select(PassClaim.level).where(PassClaim.user_id == user_id)).all()
+    return {int(r[0]) for r in rows if r[0] is not None}
+
+
+def _item_list(mapping) -> list:
+    return [{"key": k, "name": item_name(k), "emoji": item_emoji(k), "qty": int(q)}
+            for k, q in mapping.items() if q]
+
+
+def quest_board(db, user) -> dict:
+    """Everything the quests page draws, for one player."""
+    tier = quest_tier_of(db, user)
+    claimed = claims_of(db, user.id)
+    rooms = []
+    for room in QUEST_ROOMS:
+        rows = quest_rows(db, user.id, room["key"])
+        stats = quest_stats(rows, room["key"])
+        quests = []
+        for t in range(1, tier + 1):
+            for spec in quest_specs(room["key"], t):
+                prog = quest_progress(stats, spec)
+                quests.append({"key": spec["key"], "name": spec["name"], "line": spec["line"],
+                               "tier": t, "tier_name": QUEST_TIER_NAME[t],
+                               "kind": spec["kind"], "bits": spec["bits"], "xp": spec["xp"],
+                               "items": _item_list(spec.get("items") or {}),
+                               "progress": prog, "claimed": spec["key"] in claimed})
+        rooms.append({"key": room["key"], "name": room["name"], "unit": room["unit"],
+                      "unit_plural": "days" if room["unit"] == "day" else "battles",
+                      "blurb": room["blurb"], "pace": room["pace"],
+                      "stats": {"points": stats["points"], "count": stats["count"],
+                                "best": stats["best"], "longest": stats["longest"],
+                                "battles": stats["battles"]},
+                      "quests": quests})
+    xp = xp_total(db, user.id)
+    taken = pass_taken(db, user.id)
+    table = pass_table()
+    level = pass_level(xp)
+    opened = [row for row in table if row["level"] <= level and row["level"] not in taken]
+    nxt = next((row for row in table if row["level"] == level + 1), None)
+    return {
+        "tier": tier, "tier_name": QUEST_TIER_NAME[tier],
+        "tier_long": QUEST_TIERS[tier - 1]["long"],
+        "next_tier": ({"t": tier + 1, "name": QUEST_TIERS[tier]["name"],
+                       "long": QUEST_TIERS[tier]["long"]} if tier < len(QUEST_TIERS) else None),
+        "xp": xp, "level": level,
+        "level_at": table[level - 1]["at"] if level else 0,
+        "next": ({"level": nxt["level"], "at": nxt["at"], "need": nxt["need"]}
+                 if nxt else None),
+        "pass": [dict(row, claimed=row["level"] in taken,
+                      open=row["level"] <= level and row["level"] not in taken,
+                      items=_item_list(row["items"])) for row in table],
+        "pass_open": len(opened),
+        "rooms": rooms,
+        "claimed": len(claimed),
+        "bits_earned": int(db.execute(select(func.coalesce(func.sum(QuestClaim.bits), 0))
+                                      .where(QuestClaim.user_id == user.id)).scalar() or 0),
+    }
+
+
+# --------------------------------------------------------------------------------- paying
+def _pay(db, user_id, bits, items, ref) -> list:
+    """BITS on the ledger, items as awards. Same two places the wheel pays into."""
+    got = []
+    if bits:
+        db.add(Ledger(user_id=user_id, spin_id=None, delta=int(bits), reason="quest"))
+        got.append({"name": "BITS", "qty": int(bits)})
+    for key, qty in (items or {}).items():
+        if key in FRAGMENTS:
+            made, left = give_fragment(db, user_id, key, int(qty))
+            got.append({"name": item_name(key), "qty": int(qty)})
+            if made:
+                got.append({"name": item_name(FRAGMENTS[key]), "qty": made})
+        else:
+            give_award(db, user_id, key, int(qty), note=ref)
+            got.append({"name": item_name(key), "qty": int(qty)})
+    return got
+
+
+def quest_claim(db, user, key, now=None) -> dict:
+    """Claim one quest. Everything is recomputed here; the page is only a view."""
+    spec = quest_spec(key)
+    if not spec:
+        raise Refused("There is no quest with that name.")
+    if spec["tier"] > quest_tier_of(db, user):
+        raise Refused("That quest is above your tier.")
+    mine = db.execute(select(QuestClaim).where(QuestClaim.user_id == user.id,
+                                               QuestClaim.key == spec["key"])).scalars().first()
+    if mine:
+        raise Refused("Already claimed.")
+    stats = quest_stats(quest_rows(db, user.id, spec["room"]), spec["room"])
+    if not quest_done(stats, spec):
+        raise Refused("Not there yet.")
+    got = _pay(db, user.id, spec["bits"], spec.get("items") or {}, spec["key"])
+    db.add(QuestClaim(user_id=user.id, key=spec["key"], bits=int(spec["bits"]),
+                      xp=int(spec["xp"])))
+    db.add(XpEvent(user_id=user.id, amount=int(spec["xp"]), reason="quest", ref=spec["key"]))
+    db.commit()
+    return {"name": spec["name"], "bits": int(spec["bits"]), "xp": int(spec["xp"]),
+            "items": got}
+
+
+def pass_claim(db, user, level=None, everything=False, now=None) -> list:
+    """Claim one pass level, or every level the XP already opened."""
+    xp = xp_total(db, user.id)
+    opened = pass_level(xp)
+    taken = pass_taken(db, user.id)
+    table = pass_table()
+    want = [row for row in table if row["level"] <= opened and row["level"] not in taken]
+    if not everything:
+        try:
+            level = int(level or 0)
+        except (TypeError, ValueError):
+            level = 0
+        if level not in [row["level"] for row in want]:
+            raise Refused("That level is not open." if level > opened else "Already claimed.")
+        want = [row for row in want if row["level"] == level]
+    if not want:
+        raise Refused("Nothing to claim on the pass yet.")
+    got = []
+    for row in want:
+        items = _pay(db, user.id, row["bits"], row["items"], "pass%02d" % row["level"])
+        db.add(PassClaim(user_id=user.id, level=row["level"]))
+        got.append({"level": row["level"], "bits": row["bits"],
+                    "items": _item_list(row["items"]), "paid": items})
+    db.commit()
+    return got
+
+
+# --------------------------------------------------------------------------------- the API
+def lichess_json(path, timeout=25):
+    req = urllib.request.Request(LICHESS_API + path,
+                                 headers={"User-Agent": "Real Humans quests (site)"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def fetch_battle(tid, get=None, pause=0.0) -> dict:
+    """One battle from Lichess: its name, its clock, and every real-humans score."""
+    get = get or lichess_json
+    tid = str(tid or "").strip()
+    if len(tid) != 8 or not tid.isalnum():
+        raise Refused("A Lichess tournament id is eight letters and digits.")
+    meta = get("/tournament/" + tid)
+    name = str(meta.get("fullName") or meta.get("name") or "").replace("Team Battle", "").strip()
+    start = meta.get("startsAt")
+    when = utcnow()
+    if isinstance(start, (int, float)):
+        when = dt.datetime.fromtimestamp(float(start) / 1000, dt.timezone.utc)
+    elif isinstance(start, str) and start:              # Lichess sends either shape
+        try:
+            when = _aware(dt.datetime.fromisoformat(start.replace("Z", "+00:00")))
+        except ValueError:
+            pass
+    if pause:
+        time.sleep(pause)                     # Lichess asks for about a request a second
+    teams = get("/tournament/%s/teams" % tid)
+    roster = []
+    for team in teams.get("teams") or []:
+        if str(team.get("id") or "") == QUEST_TEAM:
+            for p in team.get("players") or []:
+                # Lichess nests the account: {"user": {"name": ..., "id": ...}, "score": n}
+                who = p.get("user") or {}
+                roster.append((str(who.get("id") or who.get("name") or p.get("name") or ""),
+                               int(p.get("score") or 0)))
+            break
+    if not roster:
+        raise Refused("Real Humans were not in that battle.")
+    return {"id": tid, "name": name, "at": when, "day": when.date().isoformat(),
+            "room": quest_room_of(name), "roster": roster, "players": len(roster),
+            "total": sum(score for _, score in roster)}
+
+
+def import_battle(db, tid, room=None, by=0, get=None, pause=0.0) -> dict:
+    """Store one battle and every score in it. Safe to run twice: the second run refreshes."""
+    data = fetch_battle(tid, get=get, pause=pause)
+    room_key = room or data["room"]
+    if room_key not in QUEST_ROOM:
+        raise Refused("%r is not one of the seven rooms, so I cannot place it."
+                      % (data["name"] or data["id"]))
+    battle = db.get(QuestBattle, data["id"])
+    if not battle:
+        battle = QuestBattle(id=data["id"], added_by=int(by or 0))
+        db.add(battle)
+    battle.room, battle.name, battle.at, battle.day = (room_key, data["name"], data["at"],
+                                                       data["day"])
+    battle.players, battle.total = data["players"], data["total"]
+    users = {name_key(u.lichess_id): u.id for u in db.query(User).all()}
+    matched, added = 0, 0
+    for name, score in data["roster"]:
+        uid = users.get(name_key(name))
+        if not uid:
+            continue
+        matched += 1
+        row = db.execute(select(QuestScore).where(QuestScore.battle_id == data["id"],
+                                                  QuestScore.user_id == uid)).scalars().first()
+        if row:
+            row.points, row.room, row.day, row.at = score, room_key, data["day"], data["at"]
+        else:
+            db.add(QuestScore(battle_id=data["id"], user_id=uid, room=room_key,
+                              day=data["day"], at=data["at"], points=score))
+            added += 1
+    db.commit()
+    return {"id": data["id"], "name": data["name"], "room": room_key, "day": data["day"],
+            "players": data["players"], "total": data["total"], "matched": matched,
+            "new": added}
+
+
+def quest_admin_card(db) -> str:
+    """The admin's window on quests: import a battle, see what came in, who is climbing."""
+    try:
+        report = json.loads(meta_get(db, "quest_report", "") or "{}")
+    except ValueError:
+        report = {}
+    battles = db.execute(select(QuestBattle).order_by(QuestBattle.at.desc())
+                         .limit(10)).scalars().all()
+    names = {u.id: (u.display or u.lichess_id) for u in db.query(User).all()}
+    xp_rows = db.execute(select(XpEvent.user_id, func.sum(XpEvent.amount))
+                         .group_by(XpEvent.user_id)
+                         .order_by(func.sum(XpEvent.amount).desc()).limit(8)).all()
+    claims = db.execute(select(QuestClaim).order_by(QuestClaim.at.desc())
+                        .limit(10)).scalars().all()
+    counts = {u.id: 0 for u in db.query(User).all()}
+    for uid, in db.execute(select(QuestClaim.user_id)).all():
+        counts[uid] = counts.get(uid, 0) + 1
+
+    def when(value):
+        return _aware(value).strftime("%d %b %H:%M") if value else ""
+
+    room_opts = "".join('<option value="%s">%s</option>' % (r["key"], esc(r["name"]))
+                        for r in QUEST_ROOMS)
+    battle_rows = "".join(
+        "<tr><td class=mono>%s</td><td>%s</td><td>%s</td><td class=mono>%d</td>"
+        "<td class=mono>%d</td></tr>"
+        % (when(b.at), esc(QUEST_ROOM.get(b.room, {}).get("name", b.room or "")),
+           esc(b.name or b.id), int(b.players or 0), int(b.total or 0))
+        for b in battles) or "<tr><td colspan=5 class=hint>Nothing imported yet.</td></tr>"
+    xp_html = "".join(
+        "<tr><td>@%s</td><td class=mono>%s</td><td class=mono>%d</td><td class=mono>%d</td></tr>"
+        % (esc(names.get(uid, "?")), "{:,}".format(int(xp or 0)), pass_level(int(xp or 0)),
+           counts.get(uid, 0))
+        for uid, xp in xp_rows) or "<tr><td colspan=4 class=hint>No XP yet.</td></tr>"
+    claim_rows = "".join(
+        "<tr><td class=mono>%s</td><td>@%s</td><td>%s</td><td class=mono>%s</td>"
+        "<td class=mono>%d</td></tr>"
+        % (when(c.at), esc(names.get(c.user_id, "?")), esc((quest_spec(c.key) or {}).get("name", c.key)),
+           "{:,}".format(int(c.bits or 0)), int(c.xp or 0))
+        for c in claims) or "<tr><td colspan=5 class=hint>Nobody has claimed a quest yet.</td></tr>"
+    said = ""
+    if report.get("results"):
+        rows = report["results"]
+        good = sum(1 for r in rows if r.get("ok"))
+        said = ('<p class=hint><b>Last import:</b> %d of %d battles in. %s</p>'
+                % (good, len(rows), " ".join(
+                    esc("%s%s" % ("" if r.get("ok") else "\u2717 ", r.get("note", "")))
+                    for r in rows[:6])))
+    return """
+<div class="card" style="margin-bottom:18px"><div class=lab>Quests</div>
+  <p class=hint style="margin:6px 0 0">Paste the ids of battles Real Humans played. The site asks
+  Lichess for the team's scores and files them under the room that matches the battle's name:
+  every quest is then measured from those rows, so nothing needs typing twice. One battle counts
+  once however many times it is imported. Players can also enter their own ids on the quests
+  page.</p>
+  %s
+  <form method=post action="/admin/quests/import" style="margin-top:12px">
+    <div class=lab>Battle ids</div>
+    <textarea name=ids rows=3 placeholder="QCtdnS63, 4eDwGqF2"
+      style="width:100%%;margin:6px 0;font:inherit;background:#0e131c;color:var(--ink);
+      border:1px solid var(--line);border-radius:10px;padding:8px"></textarea>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+      <select name=room style="font:inherit;background:#0e131c;color:var(--ink);
+        border:1px solid var(--line);border-radius:10px;padding:7px">
+        <option value="">Room from the battle's name</option>%s
+      </select>
+      <button class=primary>Import</button>
+      <a class=btn href="/quests">Quests page</a>
+    </div>
+  </form>
+  <div class=lab style="margin-top:18px">XP, top eight</div>
+  <table><thead><tr><th>Player</th><th>XP</th><th>Level</th><th>Claims</th></tr></thead>
+  <tbody>%s</tbody></table>
+  <div class=lab style="margin-top:18px">Battles on record</div>
+  <table><thead><tr><th>When</th><th>Room</th><th>Battle</th><th>Ours</th><th>Points</th></tr>
+  </thead><tbody>%s</tbody></table>
+  <div class=lab style="margin-top:18px">Last claims</div>
+  <table><thead><tr><th>When</th><th>Player</th><th>Quest</th><th>BITS</th><th>XP</th></tr>
+  </thead><tbody>%s</tbody></table>
+</div>
+""" % (said, room_opts, xp_html, battle_rows, claim_rows)
+
+
+QUEST_CSS = """
+/* the quest board: its own blue, so it never looks like a wheel */
+body[data-w="4"]{--acc:#8ab6e6;--acc2:#3f6b96;--glow:rgba(138,182,230,.45);
+  --wash:#131f2b;--wash2:#080b0f}
+.qhrow{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+.qhrow .lab{margin:0}
+.qhrow b{font-size:1.15rem}
+.qhstat{display:flex;flex-direction:column;line-height:1.15}
+.qhstat b{font-variant-numeric:tabular-nums;font-size:1.05rem}
+.qhstat span{color:var(--muted);font-size:.68rem;letter-spacing:.1em;text-transform:uppercase}
+.qbar{height:9px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden;margin:12px 0 6px}
+.qbar i{display:block;height:100%;width:0;border-radius:99px;
+  background:linear-gradient(90deg,var(--acc2),var(--acc));transition:width .5s ease}
+.qroom{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:2px}
+.qroom h2{font-family:Georgia,serif;font-weight:400;font-size:1.45rem;margin:0}
+.qstats{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:8px;margin:14px 0 4px}
+.qstats div{border:1px solid var(--line);border-radius:11px;padding:7px 10px}
+.qstats span{display:block;color:var(--muted);font-size:.62rem;letter-spacing:.1em;
+  text-transform:uppercase}
+.qstats b{font-variant-numeric:tabular-nums}
+.qtier{display:flex;align-items:center;gap:10px;margin:22px 0 8px;color:var(--muted);
+  font-size:.72rem;letter-spacing:.14em;text-transform:uppercase}
+.qtier:after{content:'';flex:1;height:1px;background:var(--line)}
+.qtier.here{color:var(--acc)}
+.qrow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;align-items:center;
+  border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:9px;
+  background:rgba(255,255,255,.015)}
+.qrow .qn{font-weight:600}
+.qrow .qline{color:var(--muted);font-size:.86rem;margin-top:2px}
+.qrow .qnote{color:var(--muted);font-size:.74rem;margin-top:4px;font-variant-numeric:tabular-nums}
+.qrow .qbar{height:5px;margin:8px 0 0;max-width:520px}
+.qrow .qpay{text-align:right;min-width:132px}
+.qrow .qpay b{display:block;font-variant-numeric:tabular-nums}
+.qrow .qpay span{display:block;color:var(--muted);font-size:.74rem}
+.qrow .qpay .btn,.qrow .qpay button{margin-top:8px;padding:5px 12px;font-size:.8rem}
+.qrow.done{opacity:.55}
+.qrow.done .qpay b{color:var(--good)}
+.qrow.mega{border-color:rgba(242,193,78,.45);
+  background:linear-gradient(180deg,rgba(242,193,78,.07),rgba(255,255,255,.015))}
+.qrow.mega .qn{font-family:Georgia,serif;font-size:1.05rem}
+.qtag{font-size:.62rem;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);
+  border:1px solid var(--line);border-radius:6px;padding:1px 6px;margin-left:8px;vertical-align:middle}
+.qplist{max-height:52vh;overflow:auto;margin-top:10px}
+.qp{display:grid;grid-template-columns:56px 1fr auto auto;gap:10px;align-items:center;
+  padding:7px 2px;border-bottom:1px solid rgba(255,255,255,.05);font-size:.88rem}
+.qp .lvl{color:var(--muted);font-variant-numeric:tabular-nums}
+.qp.taken{opacity:.5}
+.qp.open .lvl{color:var(--acc)}
+.qp .pay{color:var(--muted);font-size:.8rem;text-align:right;font-variant-numeric:tabular-nums}
+.qform{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px}
+.qform input{flex:1;min-width:220px}
+.qres{margin-top:12px;font-size:.88rem}
+.qres div{padding:3px 0;border-bottom:1px solid rgba(255,255,255,.05)}
+.qtoast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);z-index:70;
+  background:#101722;border:1px solid var(--acc);border-radius:12px;padding:10px 16px;
+  color:var(--ink);font-size:.9rem;box-shadow:0 12px 40px -12px var(--glow)}
+.qtoast.off{display:none}
+"""
+
+QUEST_PAGE = """<style>__CSS__</style>
+<header class=top><div class=brand>Real Humans &middot; <b>Quests</b></div>
+<div class=spacer></div><span class=pill>@__NAME__</span>
+<span class="pill acc">__TIER__</span>__NAV__</header>
+
+<div class="card qhead">
+  <div class=qhrow>
+    <div><div class=lab>XP pass</div><b id=qlvl>Level 0</b></div>
+    <div class=qhstat><b id=qxp>0</b><span>XP from quests</span></div>
+    <div class=qhstat><b id=qclm>0</b><span>quests claimed</span></div>
+    <div class=qhstat><b id=qbits>0</b><span>BITS won</span></div>
+  </div>
+  <div class=qbar><i id=qbar></i></div>
+  <div class=hint id=qnext></div>
+  <div class=hint id=qtiernext></div>
+</div>
+
+<div class=tabs id=qtabs></div>
+<div id=qroom></div>
+
+<div class="card" id=qpasscard style="margin-top:18px">
+  <div class=qhrow><div class=lab>XP pass</div>
+    <div class=spacer></div>
+    <button class=btn id=qclaimall type=button>Claim everything open</button></div>
+  <p class=hint style="margin:8px 0 0">The pass only counts XP from quests. Every level is
+  claimed by hand, and nothing ever expires.</p>
+  <div class=qplist id=qplist></div>
+</div>
+
+<div class="card" style="margin-top:18px">
+  <div class=lab>Enter a battle id</div>
+  <p class=hint style="margin:6px 0 0">Paste the eight characters after
+  <b>lichess.org/tournament/</b> from a battle you played for Real Humans. The site asks Lichess
+  for the result itself, so there is nothing to fill in and nothing to inflate. A battle only
+  counts once, whatever you do here.</p>
+  <form class=qform id=qform><input id=qids placeholder="QCtdnS63" autocomplete=off>
+    <button class=primary type=submit>Check it</button></form>
+  <div class=qres id=qres></div>
+</div>
+<details class="card how" style="margin-top:18px"><summary>How the quests work</summary>
+<p><b>Seven rooms.</b> A battle is filed under the room its name matches: LMAO, GP Chess,
+rapid 8+0, anything with ULTRAbullet or Ultra League in it, Rapid League, Bundesliga, FRCC. The
+name comes from Lichess, not from you, so a battle cannot be filed somewhere kinder.</p>
+<p><b>Seven tiers.</b> Your tier is the hierarchical title from the BITS Bank (column L):
+Aspirant to Inner Member is tier 1, Core Member and Steward 2, Manager and Grand Manager 3,
+Leader 4, Elder, Patriarch and Ancestor 5, Immortal Disciple 6, Heavenly Guardian and above 7.
+You see your tier and every tier below it.</p>
+<p><b>What a quest counts.</b> Points, meaning the score Lichess shows for the battle, plus how
+many days or battles you turned up for and how long your runs are. Nothing here looks at who you
+played, your rating or your win rate, so there is nothing to farm and nothing to sandbag.</p>
+<p><b>XP, and only XP, feeds the pass.</b> A small quest pays about a hundred, a ladder pays six
+hundred and a Monument two thousand, at every tier, so an Inner Member moves along the pass as
+fast as an Elder does. Tier buys bigger prizes, not faster XP.</p>
+<p><b>Rewards</b> land in the same places the wheel pays: BITS on your balance, fragments and
+Boosters on the list the admin hands over. Nothing expires and nothing resets.</p>
+</details>
+<footer>Real Humans &middot; Quests &middot; points are the score Lichess shows for a battle</footer>
+<div class="qtoast off" id=qtoast></div>
+<script>
+var D = __DATA__;
+var ROOM = null;
+try { var saved = localStorage.getItem('bs_quest_room');
+      if (saved && D.rooms.some(function(r){ return r.key === saved; })) ROOM = saved; } catch(e) {}
+if (!ROOM) {
+  // open on the room with something to claim, or failing that the one that has been played
+  var best = null;
+  D.rooms.forEach(function(r){
+    var open = r.quests.filter(function(q){ return !q.claimed && q.progress.done; }).length;
+    var score = open * 1000000 + r.stats.points;
+    if (!best || score > best.score) best = {key: r.key, score: score};
+  });
+  ROOM = best ? best.key : 'lmao';
+}
+function esc(v){ return String(v == null ? '' : v).replace(/[&<>"]/g, function(c){
+  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+function money(n){ return Number(n || 0).toLocaleString(); }
+function room(){ return D.rooms.filter(function(r){ return r.key === ROOM; })[0] || D.rooms[0]; }
+
+function head(){
+  document.getElementById('qlvl').textContent = 'Level ' + D.level;
+  document.getElementById('qxp').textContent = money(D.xp);
+  document.getElementById('qclm').textContent = D.claimed;
+  document.getElementById('qbits').textContent = money(D.bits_earned);
+  var from = D.level_at || 0, to = D.next ? D.next.at : (D.level_at || 0);
+  var pct = D.next ? Math.max(0, Math.min(100, 100 * (D.xp - from) / Math.max(1, to - from))) : 100;
+  document.getElementById('qbar').style.width = pct + '%';
+  document.getElementById('qnext').textContent = D.next
+    ? ('level ' + D.next.level + ' at ' + money(D.next.at) + ' XP · ' + money(D.next.at - D.xp) + ' to go')
+    : 'every level of the pass is open.';
+  var ready = 0;
+  D.rooms.forEach(function(r){ r.quests.forEach(function(q){
+    if (!q.claimed && q.progress.done) ready++; }); });
+  document.getElementById('qtiernext').innerHTML = (D.next_tier
+    ? 'Tier ' + D.next_tier.t + ' \u00b7 ' + esc(D.next_tier.long) +
+      ' opens ' + (D.rooms.length * 7) + ' more quests and a bigger purse.'
+    : 'You are at the top tier. Every quest in the sect is yours to chase.') +
+    (ready ? ' <b>' + ready + ' ready to claim.</b>' : '');
+  document.getElementById('qclaimall').textContent = D.pass_open
+    ? ('Claim ' + D.pass_open + ' open level' + (D.pass_open === 1 ? '' : 's'))
+    : 'Nothing open yet';
+  document.getElementById('qclaimall').disabled = !D.pass_open;
+}
+
+function tabs(){
+  document.getElementById('qtabs').innerHTML = D.rooms.map(function(r){
+    var open = r.quests.filter(function(q){ return !q.claimed && q.progress.done; }).length;
+    return '<button class="tab' + (r.key === ROOM ? ' on' : '') + '" data-room="' + r.key + '">' +
+      '<b>' + esc(r.name) + '</b><span>' + (open ? open + ' to claim' : r.stats.points + ' pts') +
+      '</span></button>';
+  }).join('');
+}
+
+function questRow(q){
+  var p = q.progress, cls = 'qrow' + (q.kind === 'mega' ? ' mega' : '') +
+    (q.claimed ? ' done' : '');
+  var pay = '<b>' + money(q.bits) + ' BITS</b><span>' + money(q.xp) + ' XP' +
+    (q.items.length ? ' · ' + q.items.map(function(i){ return i.emoji + ' ×' + i.qty; }).join(' ') : '') +
+    '</span>';
+  var btn = q.claimed
+    ? '<button class=btn disabled type=button>Claimed</button>'
+    : '<button class="btn' + (p.done ? ' primary' : '') + '" type=button data-claim="' + q.key +
+      '"' + (p.done ? '' : ' disabled') + '>' + (p.done ? 'Claim' : p.pct + '%') + '</button>';
+  return '<div class="' + cls + '"><div>' +
+    '<div class=qn>' + esc(q.name) +
+      '<span class=qtag>' + (q.kind === 'mega' ? 'Monument' : 'T' + q.tier) + '</span></div>' +
+    '<div class=qline>' + esc(q.line) + '</div>' +
+    '<div class=qbar><i style="width:' + p.pct + '%"></i></div>' +
+    '<div class=qnote>' + esc(p.note || '') + '</div></div>' +
+    '<div class=qpay>' + pay + btn + '</div></div>';
+}
+
+function roomView(){
+  var r = room();
+  var tiers = [];
+  r.quests.forEach(function(q){ if (tiers.indexOf(q.tier) < 0) tiers.push(q.tier); });
+  var out = '<div class="card"><div class=qroom><h2>' + esc(r.name) + '</h2>' +
+    '<span class=hint>' + esc(r.blurb) + '</span></div>' +
+    (r.stats.battles ? '' : '<p class=hint style="margin:10px 0 0">No ' + esc(r.name) +
+      ' battles on record yet. Paste an id below and this fills itself in.</p>') +
+    '<div class=qstats>' +
+    '<div><span>points</span><b>' + money(r.stats.points) + '</b></div>' +
+    '<div><span>' + esc(r.unit_plural) + ' with points</span><b>' + money(r.stats.count) + '</b></div>' +
+    '<div><span>best battle</span><b>' + money(r.stats.best) + '</b></div>' +
+    '<div><span>longest run</span><b>' + money(r.stats.longest) + '</b></div>' +
+    '<div><span>battles on record</span><b>' + money(r.stats.battles) + '</b></div>' +
+    '</div>';
+  tiers.forEach(function(t){
+    var qs = r.quests.filter(function(q){ return q.tier === t; });
+    var mega = qs.filter(function(q){ return q.kind === 'mega'; });
+    var six = qs.filter(function(q){ return q.kind !== 'mega'; });
+    out += '<div class="qtier' + (t === D.tier ? ' here' : '') + '">Tier ' + t + ' · ' +
+      esc(qs[0].tier_name) + '</div>';
+    out += six.map(questRow).join('') + mega.map(questRow).join('');
+  });
+  out += '</div>';
+  document.getElementById('qroom').innerHTML = out;
+}
+
+function passView(){
+  document.getElementById('qplist').innerHTML = D.pass.map(function(row){
+    var state = row.claimed ? 'taken' : (row.open ? 'open' : '');
+    var items = row.items.map(function(i){ return i.emoji + ' ×' + i.qty; }).join(' ');
+    var btn = row.claimed ? 'taken'
+      : row.open ? '<button class="btn primary" type=button data-level="' + row.level + '">Claim</button>'
+      : money(row.at - D.xp) + ' XP to go';
+    return '<div class="qp ' + state + '"><div class=lvl>L' + row.level + '</div>' +
+      '<div><b>' + money(row.bits) + ' BITS</b>' +
+      (items ? ' <span class=hint>' + items + '</span>' : '') +
+      (row.note ? ' <span class=hint>· ' + esc(row.note) + '</span>' : '') + '</div>' +
+      '<div class=pay>' + money(row.at) + ' XP</div><div>' + btn + '</div></div>';
+  }).join('');
+}
+
+function draw(){
+  head(); tabs(); roomView(); passView();
+  document.querySelectorAll('[data-room]').forEach(function(b){
+    b.onclick = function(){
+      ROOM = b.getAttribute('data-room');
+      try { localStorage.setItem('bs_quest_room', ROOM); } catch(e) {}
+      draw();
+    };
+  });
+  document.querySelectorAll('[data-claim]').forEach(function(b){
+    b.onclick = function(){ claimQuest(b.getAttribute('data-claim')); };
+  });
+  document.querySelectorAll('[data-level]').forEach(function(b){
+    b.onclick = function(){ claimPass({level: Number(b.getAttribute('data-level'))}); };
+  });
+}
+
+function toast(text, bad){
+  var t = document.getElementById('qtoast');
+  t.textContent = text;
+  t.style.borderColor = bad ? 'var(--bad)' : 'var(--acc)';
+  t.className = 'qtoast';
+  clearTimeout(window.__qt);
+  window.__qt = setTimeout(function(){ t.className = 'qtoast off'; }, 4200);
+}
+
+async function post(url, body){
+  var r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                            body: JSON.stringify(body || {})});
+  var d = await r.json().catch(function(){ return {}; });
+  if (!r.ok) throw new Error(d.detail || 'That did not work.');
+  return d;
+}
+
+async function claimQuest(key){
+  try {
+    var d = await post('/api/quests/claim', {key: key});
+    toast('Claimed ' + d.name + ' · +' + money(d.bits) + ' BITS · +' + money(d.xp) + ' XP');
+    D = d.board; draw();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function claimPass(body){
+  try {
+    var d = await post('/api/quests/pass', body);
+    var bits = d.claimed.reduce(function(a, c){ return a + c.bits; }, 0);
+    toast('Pass: +' + money(bits) + ' BITS from ' + d.claimed.length + ' level' +
+          (d.claimed.length === 1 ? '' : 's'));
+    D = d.board; draw();
+  } catch (e) { toast(e.message, true); }
+}
+
+document.getElementById('qclaimall').onclick = function(){ claimPass({all: true}); };
+
+document.getElementById('qform').onsubmit = async function(ev){
+  ev.preventDefault();
+  var ids = document.getElementById('qids').value.trim();
+  if (!ids) return;
+  var out = document.getElementById('qres');
+  out.innerHTML = '<div class=hint>asking Lichess…</div>';
+  try {
+    var d = await post('/api/quests/submit', {ids: ids});
+    out.innerHTML = d.results.map(function(r){
+      return '<div>' + (r.ok ? '\\u2713 ' : '\\u00d7 ') + esc(r.note) + '</div>';
+    }).join('');
+    if (d.board) { D = d.board; draw(); }
+    document.getElementById('qids').value = '';
+  } catch (e) { out.innerHTML = '<div class=hint>' + esc(e.message) + '</div>'; }
+};
+
+draw();
+</script>
+"""
+
+
+def quests_page(user, payload) -> str:
+    nav = ('<a class=btn href="/">Wheels</a>'
+           + ('<a class=btn href="/admin">Admin</a>' if is_admin(user) else "")
+           + '<a class=btn href="/logout">Log out</a>')
+    body = (QUEST_PAGE
+            .replace("__CSS__", QUEST_CSS)
+            .replace("__NAME__", esc(user.display or user.lichess_id))
+            .replace("__TIER__", "Tier %d · %s" % (payload["tier"], payload["tier_name"]))
+            .replace("__NAV__", nav)
+            .replace("__DATA__", json_for_script(payload)))
+    return page(body, title="Real Humans · Quests", wheel=4)
 
 
 # --------------------------------------------------------------------------- app
@@ -3398,7 +4515,8 @@ def admin_home(request: Request, db=Depends(get_db)):
             "bank_players": len(bank_rows_list(db)),
             "prizes_since": since.isoformat() if since else "",
             "jackpot": jackpot_value(db),
-            "me_unlocked": bool(who and who.test_unlocked)}
+            "me_unlocked": bool(who and who.test_unlocked),
+            "quests": quest_admin_card(db)}
     return Response(admin_page(admin_rows(db), prize_rows(db), meta), media_type="text/html")
 
 
@@ -3528,6 +4646,8 @@ def player_stats(db, user) -> dict:
                       for k in FRAGMENT_ORDER if frags.get(k, 0)],
         "owed": pack(owed),
         "ever": pack(ever),
+        "quests": {"xp": xp_total(db, uid), "level": pass_level(xp_total(db, uid)),
+                   "claimed": len(claims_of(db, uid))},
         "summary": {"spins": int(total or 0), "collected": int(collected or 0),
                     "staked": int(staked or 0), "won": int(won or 0),
                     "forfeited": int(forfeited or 0), "best": int(best or 0)},
@@ -3638,3 +4758,137 @@ if __name__ == "__main__":
 
 # The pot's own icon: the piggy bank, cut to a coin so it reads on any slice colour.
 JACKPOT_ICON = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAKAAAACgCAMAAAC8EZcfAAADAFBMVEWdYKCiWOCaJN2iYGHcYu7ZoKPcouReJN+UIaRlVpsaIJzWJfQXmenboGIPY9tsU2NeH1weYKOqjqTs0t6VKWGqle0fLl1iXdqfIBbPZGDbYiPamykoICQpF9LTYp783yZc4Ppam+OziijWIArt0K5QNpwlR2glFQ2kVy1lDQab7flvVAwiz/mpiGnv5lR0aRlnDQL//wBpkKEiAxbKMJn3pwL/5XL///8sibOoXQDMK17/AAAhCRRVEgCoqlb/fwAKAFj//6qTHgKqUwCfZxi0HwDFigAZTDM9RT0A//9/f39yjD2aMACriRzZqD3/qlXaww3T02zi5YgAAAADAQP5yXmxVgWSRgeNOAUtBXDNZwUQAy9tKAYsBU+rSQN0NgjSdgktBwrshwj+2IP90nlOFwcwBY0sBjDylwvJWQITBE5VJQhMBY/1pg2zZgnru3KUVgtMBnHoeQQYBGxPBq4xFU9OF25LOCjThQ38/ParOAN1RQs1FAowFi9rGQXzqCxKB1H5thBMCgUsKCuLKAVLF1C1k1gxFW9xaFT1ti9OF48DAQBSFqxrBrDtlys0BqrNeC58YzvMpm9QI0yOSC75xy7Shi4PFlBuBtByN5JQJoyRVy1NFy8AAAEwFo/944sCAQEXFRGwaC0BAAFsJ4/naAP72E+QZjPtqE/xt1D7xhH1xk5RBc1rKE+tiVQAAAELFm1MBy5nB5FtFpBuGMtuNm2wdjBtJ6+MR06LV4+ydg/OmVH9+HBQJy5vJ82QBe5vOC1xN1AJJ29wKDBsJ25zRiysWC3LSAL81y8EAwIvJXCLNc6NZ5FxBfK8oW9OJW+LGQfSly9tGLCKZ0sHN48IVrBvNquvF/BRJ6tqFnGNRXCzeEuymm3uWPtTF81KRTxzWDOLNiyKOKv4yoj9+JD9+tEHJ4tVNRBwVk6ZZhLOiVA1F66xBfj9+62JV0zOd0z1h/n2l/n95U745/gKSJIISbCYh2TVlgoyJ7Q1MzFpGTKNOE7y1vn8528Fds9QRU9tODkLAAABAHRSTlP//////////////////v/////////////+////9P////////////8h//H/+v///wYVAf+g/woDAf8R/wFuoAwCDgNwcJsDYQr/AgIdrVm8A6eUuwD+/v7//v/+//7///7+/v/8/v/////+//7////+/v///////////////v3////+//////7/////MP////////79///+////////jf/8r/z/df/////////////+V////////////////v////////////////7G//////////////////////////////////7////+////////////////////////////////lJbFjQAAPslJREFUeNrNvQd8U1e66Lu1t7osS+4N2/QhIW3amTlzytx7zrn3vXtff8h7b21tVaxeLMmyLNxt7Bg7bgE3bMeA425MAIPpvYYSei8JvYUOIaGE+y3JEJJAwmTmnHtX+BnbQPTX17+11/qMTfnF69f/z+9HPvvgk48/mvvpKMXzNerTuR99/MkHU/4GC/ul//Dvfx387ZOP536qUHzx4Ycfvp+W8XylvQ/f+EKh+HTux58E/9o//McDTpnyf/xf/zZZkX2gJyMtbSpaac9Wevqzb2T0HMhWfPrRJ//xEvyHD/71/97+pFealjbnO7CXrKlz0tLen5GtmPvxB/+RgB98/Km7MA3J6UWY9NB6OeSH8z79ZYy/APCTufM+fD996otkwd9mfobWzAwgf5L+wveDkFMR49xP/n0B330XhPeRIvv974tOenLmVzNgTQ+tnqSO1n2rpkovfzXzpPQFSsSYrfjog383wPf+DHhIeM/o0CtLpZdnfD79m3nfRRiFVretgKZX5ujnfTP98xkzTn428leDjEiMH/z7AP49IP5W8WHGd8JbkD6QNrPnkl7xvaXPmWztspK58SWhr6dnz5jx2YKMEcapUzM+VPxFiK8J+N6UKb/6N92CjBdUe+Lp5YH+irFjk34AmKvroKjcN0a+KjFSWgT51WfPxfiXIb6uBH/1T+zVtKkjqs2YObO3XlFWVJZUXHhi7OTv8dmTenVa+sYIYLxmbDEVFOTnM8Ai058jfvQ3BvxHd13aM+nxIlccsFCjFkilJ9a/76xZQMUjAuMVNxtfspdOSkukjNRle4iP0t05rysYUfbnz8U4NS1b8fHfEPCDudl9z/BmYpz9lQHX2KSVk90rDcNvOy0L3HrE1z1wxRpPJWXUka4CqnULQnojfmVNoFBHPRPvvKczTj5DfD/79fT8GoB/+FjxYUh86SC92ftxvFGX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"
+
+# --------------------------------------------------------------------------- quest routes
+@app.get("/quests", response_class=Response)
+def quests_home(request: Request, db=Depends(get_db)):
+    sweep(db)
+    user = current_user(request, db)
+    if not user:
+        return Response(login_page(wheel=4), media_type="text/html")
+    touch(db, user, force=True)
+    return Response(quests_page(user, quest_board(db, user)), media_type="text/html")
+
+
+@app.get("/api/quests.json")
+def api_quests(request: Request, db=Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return JSONResponse({"detail": "sign in first"}, status_code=401)
+    return quest_board(db, user)
+
+
+@app.post("/api/quests/claim")
+async def api_quest_claim(request: Request, db=Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return JSONResponse({"detail": "sign in first"}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:                                     # noqa: BLE001
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    try:
+        won = quest_claim(db, user, body.get("key"))
+    except Refused as exc:
+        return JSONResponse({"detail": exc.message}, status_code=400)
+    return {"won": won, "board": quest_board(db, user)}
+
+
+@app.post("/api/quests/pass")
+async def api_quest_pass(request: Request, db=Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return JSONResponse({"detail": "sign in first"}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:                                     # noqa: BLE001
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    try:
+        claimed = pass_claim(db, user, level=body.get("level"),
+                             everything=bool(body.get("all")))
+    except Refused as exc:
+        return JSONResponse({"detail": exc.message}, status_code=400)
+    return {"claimed": claimed, "board": quest_board(db, user)}
+
+
+@app.post("/api/quests/submit")
+async def api_quest_submit(request: Request, db=Depends(get_db)):
+    """A player enters the id of a battle they played. Lichess is the referee."""
+    user = current_user(request, db)
+    if not user:
+        return JSONResponse({"detail": "sign in first"}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:                                     # noqa: BLE001
+        body = {}
+    ids = split_ids((body or {}).get("ids"))
+    if not ids:
+        return JSONResponse({"detail": "Paste a battle id first."}, status_code=400)
+    if len(ids) > MAX_SUBMIT:
+        return JSONResponse({"detail": "That is %d ids. Send at most %d at a time."
+                             % (len(ids), MAX_SUBMIT)}, status_code=400)
+    results = []
+    for tid in ids:
+        try:
+            got = import_battle(db, tid, by=user.id, pause=0.35)
+            mine = db.execute(select(QuestScore).where(QuestScore.battle_id == got["id"],
+                                                       QuestScore.user_id == user.id)).scalars().first()
+            if not mine:
+                results.append({"ok": False, "note": "%s: @%s was not in the Real Humans team."
+                                % (got["name"] or tid, user.lichess_id)})
+            else:
+                results.append({"ok": True, "note": "%s \u00b7 %s \u00b7 you scored %s"
+                                % (got["name"] or tid, QUEST_ROOM[got["room"]]["name"],
+                                   "{:,}".format(int(mine.points or 0)))})
+        except Refused as exc:
+            results.append({"ok": False, "note": "%s: %s" % (tid, exc.message)})
+        except Exception as exc:                          # noqa: BLE001
+            results.append({"ok": False, "note": "%s: Lichess did not answer (%s)."
+                            % (tid, exc.__class__.__name__)})
+    return {"results": results, "board": quest_board(db, user)}
+
+
+MAX_SUBMIT = 8
+
+
+def split_ids(raw) -> list:
+    """Battle ids out of whatever someone pasted: spaces, commas, or whole links."""
+    out = []
+    for piece in str(raw or "").replace(",", " ").replace("\n", " ").split():
+        for bit in piece.split("/"):
+            bit = bit.strip()
+            if len(bit) == 8 and bit.isalnum():
+                if bit not in out:
+                    out.append(bit)
+                break
+    return out
+
+@app.post("/admin/quests/import")
+def admin_quests_import(request: Request, ids: str = Form(""), room: str = Form(""),
+                        db=Depends(get_db)):
+    """Paste a pile of battle ids: one request each to Lichess, every score filed at once."""
+    who = admin_guard(request, db)
+    if not who:
+        return Response("forbidden", status_code=403)
+    wanted = split_ids(ids)
+    results = []
+    for tid in wanted[:24]:
+        try:
+            got = import_battle(db, tid, room=(room or None), by=who.id, pause=0.35)
+            results.append({"ok": True, "note": "%s \u00b7 %s \u00b7 %d of ours \u00b7 %s points"
+                            % (got["name"] or tid, QUEST_ROOM[got["room"]]["name"],
+                               got["players"], "{:,}".format(got["total"]))})
+        except Refused as exc:
+            results.append({"ok": False, "note": "%s: %s" % (tid, exc.message)})
+        except Exception as exc:                          # noqa: BLE001
+            results.append({"ok": False, "note": "%s: %s" % (tid, exc.__class__.__name__)})
+    if not results:
+        results = [{"ok": False, "note": "No battle ids in that box."}]
+    meta_set(db, "quest_report", json.dumps({"at": utcnow().isoformat(), "results": results}))
+    db.commit()
+    return RedirectResponse("/admin", status_code=303)
+
