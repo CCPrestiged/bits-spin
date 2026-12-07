@@ -359,17 +359,21 @@ ITEMS = {
                  "emoji": "\U0001F31F", "code": "1f31f"},
     "bits_x20": {"name": "x20 BITS Booster", "column": "bits_x20_booster",
                  "emoji": "\u2604\uFE0F", "code": "2604"},
+    "legacy_x2": {"name": "x2 Legacy Booster", "column": "legacy_x2_booster",
+                  "emoji": "\U0001F531", "code": "1f531"},
     "legacy_x3": {"name": "x3 Legacy Booster", "column": "legacy_x3_booster",
                   "emoji": "\U0001F6E1\uFE0F", "code": "1f6e1"},
     "legacy_x5": {"name": "x5 Legacy Booster", "column": "legacy_x5_booster",
                   "emoji": "\U0001F52E", "code": "1f52e"},
+    "legacy_x10": {"name": "x10 Legacy Booster", "column": "legacy_x10_booster",
+                   "emoji": "\U0001F451", "code": "1f451"},
     "legacy_token": {"name": "Legacy Token", "column": "legacy_tokens", "emoji": "\U0001FA99",
                      "code": "1fa99"},
 }
 # Columns H .. R of the export, in order.
 PRIZE_KEYS = ["static_logo", "moving_logo", "custom_prefix",
               "bits_x2", "bits_x3", "bits_x5", "bits_x10", "bits_x20",
-              "legacy_x3", "legacy_x5", "legacy_token"]
+              "legacy_x2", "legacy_x3", "legacy_x5", "legacy_x10", "legacy_token"]
 # H, I, J stay the three things the sheet has always had; K to R are the boosters.
 SHEET_PRIZE_COLUMNS = ["static_logo", "moving_logo", "custom_prefix"]
 
@@ -2445,7 +2449,7 @@ def index_page(user, payload, delta, admin=False, banner=""):
           .replace("__CODES__", json_for_script(EMOJI_CODES)))
     # The stats card is for everyone, the admin link is not. Both sit on the right, the same
     # way round on every page.
-    nav = ('<a class=btn href="/">Realm</a><a class=btn href="/quests">Palace</a>'
+    nav = ('<a class=btn href="/">Realm</a>'
            '<button class="btn" id=mystats type=button>My stats</button>'
            + ('<a class=btn href="/admin">Admin</a>' if admin else ""))
     rank = user.bank_rank or ""
@@ -3210,28 +3214,141 @@ ARCH = [
 MEGA = {"pay": 8.0, "xp": 2000}
 MEGA_LINE = "score %s points here, on %s %s, with %s %s in a row"
 
-ROOM_NAMES = {
-    "ultra": {"peak": "Fastest finger", "total": "The blur", "count": "Days of blur",
-              "streak": "Unbroken blur", "row": "Blur streak", "fib": "The blur ladder",
-              "mega": "The Ultrabullet Monument"},
-    "rl": {"peak": "League night", "total": "Season haul", "count": "Editions played",
-           "streak": "Consecutive editions", "row": "Edition streak",
-           "fib": "The league ladder", "mega": "The League Monument"},
-    "bundes": {"peak": "Match day", "total": "Season points", "count": "Match days",
-               "streak": "Unbeaten attendance", "row": "Fixture streak",
-               "fib": "The fixture ladder", "mega": "The Bundesliga Monument"},
-    "lmao": {"peak": "A big night", "total": "The long haul", "count": "Nights out",
-             "streak": "Every night", "row": "Laughing streak", "fib": "The laughing ladder",
-             "mega": "The LMAO Monument"},
-    "gp": {"peak": "Grand day", "total": "Grand total", "count": "Grand days",
-           "streak": "Grand run", "row": "Grand streak", "fib": "The grand ladder",
-           "mega": "The Grand Monument"},
-    "rapid8": {"peak": "Eight and zero", "total": "The slow burn", "count": "Sessions",
-               "streak": "Back to back nights", "row": "Session streak",
-               "fib": "The eight ladder", "mega": "The Eight-Zero Monument"},
-    "frcc": {"peak": "Club night", "total": "Club total", "count": "Club nights",
-             "streak": "Club run", "row": "Club streak", "fib": "The club ladder",
-             "mega": "The Club Monument"},
+
+
+QUEST_NAMES = {
+    "ultra": {
+        "peak": ["Quick Hands", "Sparks Fly", "Lightning Hour", "A Tower Night",
+                 "Storm in a Blink", "Tenth-Second Thunder", "The Tower of Storms"],
+        "total": ["Blink Count", "Sparks Banked", "The Fast Ledger", "Stored Lightning",
+                  "A Storm Collected", "The Thunder Archive", "All the Lightning There Is"],
+        "count": ["First Sprint", "Repeated Sparks", "The Quick Habit", "Tower Regular",
+                  "Every Bell Struck", "The Unmissing Hour", "Keeper of Every Hour"],
+        "streak": ["Two Fast Nights", "Back Again, Fast", "Unbroken Speed", "The Blink Streak",
+                   "Sparks Without Pause", "The Relentless Clock", "The Clock That Never Sleeps"],
+        "row": ["Fast Twice", "Speed Held", "The Pace Line", "Quick and Steady",
+                "The Tower's Tempo", "Thunder on Schedule", "The Law of the Tower"],
+        "fib": ["First Rungs", "Climbing Fast", "The Steep Steps", "Stairs of Sparks",
+                "The Ascent", "The Lightning Stair", "The Tower Stairway"],
+        "mega": ["Tower Stones", "The Tower's Foot", "Halfway Up", "The Storm Gallery",
+                 "The Storm Chamber", "The Tower in Full", "The Tower Above the Sky"],
+    },
+    "rl": {
+        "peak": ["League Debut", "Hall Night", "The Marble Round", "A Famous Evening",
+                 "The Atrium Roars", "A Night in the Annals", "The Atrium Immortal"],
+        "total": ["First Points", "Season's Ledger", "The Edition Tally", "Chandelier Numbers",
+                  "The Hall's Memory", "The Long Season", "Every Edition Ever"],
+        "count": ["New Arrival", "A Regular Seat", "A Familiar Face", "The Atrium Habit",
+                  "Always in the Hall", "The Constant Guest", "The Atrium's Own"],
+        "streak": ["Two Editions", "Staying On", "Unbroken Term", "The Long Session",
+                   "Edition After Edition", "The Endless Term", "The Term That Never Ends"],
+        "row": ["Two Good Nights", "Held the Pace", "The Standing Order", "The Season's Rhythm",
+                "A Fixed Star", "The Constant Column", "The Pillar of the Hall"],
+        "fib": ["Small Stairs", "The Climb Begins", "Steps of Marble", "The Grand Staircase",
+                "Climbing the Atrium", "The High Gallery", "The Staircase to the Dome"],
+        "mega": ["The Atrium Stone", "Hall Foundations", "The League Monument",
+                 "The Great Atrium", "The Atrium Remembered", "The Atrium in Glory",
+                 "The Atrium Eternal"],
+    },
+    "bundes": {
+        "peak": ["First Fixture", "Match Day Fire", "The Wall Holds", "A Bastion Night",
+                 "The Ramparts Shake", "A Siege Survived", "The Bastion Unbroken"],
+        "total": ["Points on the Wall", "The Fixture Ledger", "Season's Store",
+                  "The Armoury Fills", "The Long Campaign", "The Whole Season",
+                  "Every Fixture Ever"],
+        "count": ["Report for Duty", "Back on Duty", "The Roster", "Standing Guard",
+                  "Always on the Wall", "The Watch Grows Thick", "The Ever-Present Guard"],
+        "streak": ["Two Duties", "Held the Line", "Unbroken Watch", "The Long Siege",
+                   "No Night Off", "The Standing Wall", "The Wall That Cannot Fall"],
+        "row": ["Two Clean Days", "The Post Holds", "Steady Watch", "The Fixture Rhythm",
+                "The Drumbeat", "The Bastion's Pulse", "The Law of the Wall"],
+        "fib": ["First Steps Up", "Stair Tower", "Climbing the Keep", "The Keep Stair",
+                "High Ramparts", "The Tower Climb", "The Spiral to the Sky"],
+        "mega": ["The Bastion's First Stone", "Gate Foundations", "The Bastion Rises",
+                 "The Great Bastion", "The Bastion's Name", "The Bastion in Legend",
+                 "The Bastion of Ages"],
+    },
+    "lmao": {
+        "peak": ["Warm-up Laugh", "First Big Laugh", "The Room Laughs", "A Night of Laughter",
+                 "Roar of the Pavilion", "Thunderous Laugh", "The Pavilion Shakes"],
+        "total": ["Chuckle Count", "Night's Haul", "The Long Joke", "A Hundred Laughs",
+                  "The Pavilion Ledger", "The Endless Night", "The Thousand Laughs"],
+        "count": ["Show Up, Laugh", "Nightly Habit", "The Regulars", "Lantern Keeper",
+                  "Every Night Told", "The Never-Empty Hall", "The Ceaseless Pavilion"],
+        "streak": ["Two Nights Out", "Stitched Nights", "Unbroken Laugh", "The Night Shift",
+                   "Laugh Without Pause", "The Long Vigil", "The Eternal Evening"],
+        "row": ["Steady Laughs", "Back-to-Back Nights", "The Rhythm", "Nightly Quota",
+                "The Standing Ovation", "The Roaring Week", "The Pavilion's Law"],
+        "fib": ["The Small Climb", "Laughing Ladder", "The Giggling Steps", "Stairs of Mirth",
+                "The Climbing Joke", "The Grand Ascent", "The Stairway of Bells"],
+        "mega": ["The Pavilion Monument", "Monument of Nights", "The Lantern Monument",
+                 "The Great Pavilion", "The Pavilion Eternal", "The Laughing Colossus",
+                 "The Pavilion Beyond Night"],
+    },
+    "gp": {
+        "peak": ["Through the Gate", "A Grand Evening", "The Gate Stands Open", "A Grand Night",
+                 "The Gates Blaze", "The Grandest Evening", "The Gates of Glory"],
+        "total": ["Few Points, Given", "Road Tally", "The Long Road", "A Caravan of Points",
+                  "The Grand Road", "The Whole Highway", "Every Mile Ever Walked"],
+        "count": ["First Crossing", "Back at the Gate", "The Regular Traveller",
+                  "The Gate's Habit", "Always Passing Through", "The Gatekeeper's Friend",
+                  "The One Who Never Stops"],
+        "streak": ["Two Gates", "Through Again", "Unbroken Road", "The Long Journey",
+                   "No Gate Missed", "The Endless Road", "The Road Without End"],
+        "row": ["Two Good Gates", "Steady Passage", "The Even Road", "The Grand Rhythm",
+                "The Caravan's Pace", "The Grand Procession", "The Law of the Road"],
+        "fib": ["First Steps In", "Climbing the Gate", "Steps of Stone", "The Grand Stair",
+                "Up the Arch", "The High Arch", "The Stairway of Gates"],
+        "mega": ["Gate Post", "The Threshold", "The Grand Gate", "The Gates Remember",
+                 "The Gates of Legend", "The Gates in Glory", "The Gates of Eternity"],
+    },
+    "rapid8": {
+        "peak": ["A Slow First", "One Good Session", "The Long Sitting", "A Deep Evening",
+                 "The Realm Notices", "A Session Remembered", "The Realm in Full"],
+        "total": ["First Harvest", "Patient Points", "The Long Tally", "Deep Roots",
+                  "The Realm's Store", "Seasons of Points", "All the Realm's Harvest"],
+        "count": ["First Evening", "Back in the Realm", "The Quiet Habit", "A Settled Seat",
+                  "The Patient Regular", "The Realm's Own", "The Ever-Patient"],
+        "streak": ["Two Evenings", "Still Here", "Unbroken Calm", "A Season Held",
+                   "No Evening Lost", "The Endless Season", "The Season Without End"],
+        "row": ["Two Steady Nights", "The Pace Kept", "The Slow Rhythm", "The Long Beat",
+                "The Realm's Pulse", "The Deep Drum", "The Law of the Realm"],
+        "fib": ["Small Steps", "The Slow Climb", "Steps of Root", "The Long Stair",
+                "Climbing Slowly", "The Deep Ascent", "The Stairway of the Realm"],
+        "mega": ["A Realm Seed", "The First Field", "The Realm Grows", "The Great Realm",
+                 "The Realm Enduring", "The Realm in Legend", "The Realm Everlasting"],
+    },
+    "frcc": {
+        "peak": ["Club Night", "First Fire", "The Hearth Burns", "A Fortress Evening",
+                 "The Watchfires Blaze", "A Night to Remember", "The Fortress Aflame"],
+        "total": ["Club Points", "The Night's Take", "The Hearth Ledger", "A Store of Fire",
+                  "The Long Winter", "Every Fire Ever Lit", "All the Fire of the Fortress"],
+        "count": ["First Visit", "Back at the Club", "The Club Habit", "A Seat by the Fire",
+                  "Always on a Club Night", "The Keeper of the Hearth",
+                  "The One Who Tends the Fire"],
+        "streak": ["Two Club Nights", "Again, and Again", "Unbroken Fire", "The Long Watch",
+                   "No Night Cold", "The Fire That Never Dies", "The Eternal Hearth"],
+        "row": ["Two Warm Nights", "Steady Fire", "The Club Rhythm", "The Forge Beat",
+                "The Anvil's Pulse", "The Hammering", "The Law of the Fortress"],
+        "fib": ["First Climb", "Up the Wall", "The Keep Steps", "The Keep Stairs",
+                "The High Wall", "The Tower Top", "The Stairway of Fire"],
+        "mega": ["The Hearth Stone", "The Gatepost", "The Fortress Rises", "The Great Fortress",
+                 "The Fortress Remembered", "The Fortress in Legend", "The Fortress of Ages"],
+    },
+}
+
+# The official hierarchical colours out of the Legacy Bank sheet, lifted where the sheet's
+# fill is too dark to read on a black page. Tier 6 is the lotus (Immortal Disciple 🪷) and
+# tier 7 is the thunderbolt (Heavenly Guardian ⚡), which is how the sheet tells them apart:
+# both are near-black navy behind the glyph.
+TIER_STYLE = {
+    1: {"ink": "#FDFF9F", "glyph": ""},          # Aspirant
+    2: {"ink": "#D3E1FF", "glyph": ""},          # Core Member
+    3: {"ink": "#FFCDDC", "glyph": ""},          # Manager
+    4: {"ink": "#FF5353", "glyph": ""},          # Leader
+    5: {"ink": "#9CCB74", "glyph": ""},          # Elder (#385723 lifted)
+    6: {"ink": "#F3C7E0", "glyph": "&#10048;"},  # Immortal Disciple: lotus petals
+    7: {"ink": "#22D3EE", "glyph": "&#9889;"},   # Heavenly Guardian: cyan lightning
 }
 
 # Threshold multipliers, one per tier. Everything is read as a multiple of the room's pace,
@@ -3259,9 +3376,12 @@ TIER_BITS = [300, 700, 1600, 3600, 8000, 17000, 36000]
 FIB = [1, 1, 2, 3, 5, 8, 13, 21, 34, 55]
 ARCH_ITEMS = {3: {"frag_x2": 1}, 4: {"frag_x2": 2}, 5: {"frag_x3": 2},
               6: {"frag_x5": 2}, 7: {"frag_x5": 3}}
-MEGA_ITEMS = {1: {}, 2: {}, 3: {"frag_x2": 1}, 4: {"frag_x2": 3},
-              5: {"bits_x2": 1}, 6: {"bits_x3": 1, "frag_x5": 1},
-              7: {"bits_x5": 1, "legacy_token": 1}}
+# The biggest shapes and the monuments hand over something at every tier from three up. Only
+# consumables: fragments, Boosters and the odd Legacy piece. No logos, no prefixes.
+ARCH_ITEMS_BIG = {5: {"frag_x3": 1}, 6: {"frag_x5": 1}, 7: {"frag_x5": 2}}
+MEGA_ITEMS = {1: {}, 2: {}, 3: {"frag_x2": 1}, 4: {"bits_x2": 1, "frag_x2": 2},
+              5: {"bits_x2": 2, "frag_x5": 1}, 6: {"bits_x3": 1, "frag_x5": 2},
+              7: {"bits_x5": 1, "legacy_x3": 1, "frag_x10": 2}}
 
 
 def quest_tier(title_index_value) -> int:
@@ -3326,12 +3446,12 @@ def quest_specs(room_key, tier) -> list:
     pace, daily = room["pace"], room["unit"] == "day"
     unit = "day" if daily else "battle"
     t = tier - 1
-    names = ROOM_NAMES[room_key]
+    mine = QUEST_NAMES[room_key]
     out = []
     for arch in ARCH:
         spec = {"key": "%s.t%d.%s" % (room_key, tier, arch["key"]), "room": room_key,
                 "tier": tier, "arch": arch["key"],
-                "name": "%s · %s" % (names[arch["key"]], QUEST_TIER_NAME[tier]),
+                "name": mine[arch["key"]][t],
                 "kind": arch["kind"], "xp": arch["xp"], "unit": unit,
                 "plural": "days" if daily else "battles",
                 "bits": quest_purse(tier, arch["pay"])}
@@ -3360,10 +3480,12 @@ def quest_specs(room_key, tier) -> list:
             spec["line"] = arch["line"] % (length, "days" if daily else "battles")
         if tier >= 3 and arch["key"] in ("fib", "row"):
             spec["items"] = dict(ARCH_ITEMS[tier])
+        elif tier >= 5 and arch["key"] in ("peak", "total"):
+            spec["items"] = dict(ARCH_ITEMS_BIG[tier])
         spec["effort"] = _qeffort(spec)
         out.append(spec)
     mega = {"key": "%s.t%d.mega" % (room_key, tier), "room": room_key, "tier": tier,
-            "arch": "mega", "name": "%s · %s" % (names["mega"], QUEST_TIER_NAME[tier]),
+            "arch": "mega", "name": mine["mega"][t],
             "kind": "mega", "xp": MEGA["xp"], "unit": unit,
             "plural": "days" if daily else "battles",
             "bits": quest_purse(tier, MEGA["pay"]),
@@ -3533,44 +3655,71 @@ def quest_progress(stats, spec) -> dict:
 # --------------------------------------------------------------------------------- the XP pass
 # Increments grow, so the first levels are a couple of quests and the last ones are months. The
 # good prizes sit at the expensive end, which is the point of the curve.
+PASS_LEVELS = 100
+
+
+def _round_to(x, step) -> int:
+    return int(round(x / float(step))) * step
+
+
 def pass_need(level) -> int:
-    return 120 + int(round(65 * (level - 1) ** 1.25))
+    """The XP one level costs. The same power curve as before, rounded to readable numbers."""
+    x = 100 + 12 * (level - 1) ** 1.35
+    return _round_to(x, 25 if x < 500 else (50 if x < 2000 else 100))
 
 
-PASS_TOTAL = sum(pass_need(n) for n in range(1, 41))
-PASS_ROWS = [
-    (1, 500, {}, "a first taste"), (2, 500, {}, ""), (3, 700, {"frag_x2": 1}, "a fragment"),
-    (4, 700, {}, ""), (5, 900, {}, ""), (6, 900, {"static_logo": 1}, "a logo"),
-    (7, 1100, {}, ""), (8, 1100, {}, ""), (9, 1300, {"frag_x2": 1}, "a fragment"),
-    (10, 1500, {"moving_logo": 1}, "a logo"), (11, 1300, {}, ""), (12, 1300, {}, ""),
-    (13, 1500, {"frag_x3": 1}, "a fragment"), (14, 1500, {}, ""), (15, 1700, {}, ""),
-    (16, 1700, {"custom_prefix": 1}, "a prefix"), (17, 1900, {}, ""),
-    (18, 1900, {}, ""), (19, 2100, {"frag_x3": 2}, "two fragments"),
-    (20, 2300, {"bits_x2": 1}, "an x2 Booster"), (21, 2500, {}, ""), (22, 2500, {}, ""),
-    (23, 2700, {}, ""), (24, 3000, {"frag_x5": 1}, "a fragment"), (25, 3200, {}, ""),
-    (26, 3500, {"bits_x2": 1}, "an x2 Booster"), (27, 3800, {}, ""), (28, 4200, {}, ""),
-    (29, 4600, {"frag_x5": 2}, "two fragments"), (30, 5000, {"legacy_token": 1}, "a token"),
-    (31, 5500, {}, ""), (32, 6000, {}, ""), (33, 7000, {"bits_x3": 1}, "an x3 Booster"),
-    (34, 8000, {}, ""), (35, 9000, {}, ""), (36, 10000, {"bits_x5": 1}, "an x5 Booster"),
-    (37, 12000, {"frag_x10": 2}, "two fragments"), (38, 14000, {}, ""),
-    (39, 16000, {"legacy_token": 2}, "two tokens"),
-    (40, 20000, {"bits_x5": 1, "legacy_x3": 1}, "the top of the pass"),
-]
+# What a level pays at tier 1, and how the tier lifts it. The ladder is the shape of the quest
+# purses, so the whole pass is worth roughly what a tier's quests are worth: about 50K at tier
+# 1 and about four million at tier 7, where a single monument is 288K.
+PASS_TIER_MULT = [1, 2, 4, 9, 18, 40, 80]
+
+
+def pass_bits(level, tier=1) -> int:
+    base = (30 + 1.2 * (level - 1) ** 1.5) * PASS_TIER_MULT[max(1, min(7, int(tier))) - 1]
+    return _round_to(base, 10 if base < 500 else 50)
+
+
+# Every fourth level is a consumable; every twenty-fifth is a pack; the hundredth is the lot.
+FINAL_BUNDLE = {"bits_x2": 1, "bits_x3": 1, "bits_x5": 1, "bits_x10": 1,
+                "legacy_x2": 1, "legacy_x3": 1, "legacy_x5": 1, "legacy_x10": 1}
+PASS_PACKS = {25: {"bits_x3": 1, "frag_x5": 2},
+              50: {"bits_x5": 1, "legacy_x3": 1, "frag_x5": 2},
+              75: {"bits_x10": 1, "legacy_x5": 1, "frag_x10": 2},
+              PASS_LEVELS: FINAL_BUNDLE}
+
+
+def _pass_small(level) -> dict:
+    key = FRAGMENT_ORDER[(level // 4 - 1) % len(FRAGMENT_ORDER)]
+    return {key: 1 if level <= 40 else (2 if level <= 80 else 3)}
+
+
+def _pass_rows() -> list:
+    out, at = [], 0
+    for level in range(1, PASS_LEVELS + 1):
+        at += pass_need(level)
+        items, note = {}, ""
+        if level in PASS_PACKS:
+            items = dict(PASS_PACKS[level])
+            note = "the last bundle" if level == PASS_LEVELS else "a pack"
+        elif level % 4 == 0:
+            items, note = _pass_small(level), "a fragment"
+        out.append({"level": level, "need": pass_need(level), "at": at,
+                    "bits": pass_bits(level, 1), "items": items, "note": note})
+    return out
+
+
+PASS_ROWS = _pass_rows()
+PASS_TOTAL = PASS_ROWS[-1]["at"]
 
 
 def pass_table() -> list:
-    out, cumulative = [], 0
-    for level, bits, items, note in PASS_ROWS:
-        need = pass_need(level)
-        cumulative += need
-        out.append({"level": level, "need": need, "at": cumulative, "bits": bits,
-                    "items": dict(items), "note": note})
-    return out
+    """The pass at tier 1. quest_board() lifts the BITS to the player's own tier."""
+    return [dict(row, items=dict(row["items"])) for row in PASS_ROWS]
 
 
 def pass_level(xp) -> int:
     level = 0
-    for row in pass_table():
+    for row in PASS_ROWS:
         if int(xp or 0) >= row["at"]:
             level = row["level"]
         else:
@@ -3701,6 +3850,13 @@ def quest_board(db, user) -> dict:
     taken = pass_taken(db, user.id)
     table = pass_table()
     level = pass_level(xp)
+    bits_earned = int(db.execute(select(func.coalesce(func.sum(QuestClaim.bits), 0))
+                                 .where(QuestClaim.user_id == user.id)).scalar() or 0)
+    owed = {key: int(qty or 0) for key, qty in
+            db.execute(select(Award.key, func.sum(Award.qty))
+                       .where(Award.user_id == user.id, Award.spin_id.is_(None))
+                       .group_by(Award.key)).all()}
+    mine = fragments_of(db, user.id)
     opened = [row for row in table if row["level"] <= level and row["level"] not in taken]
     nxt = next((row for row in table if row["level"] == level + 1), None)
     return {
@@ -3712,14 +3868,20 @@ def quest_board(db, user) -> dict:
         "level_at": table[level - 1]["at"] if level else 0,
         "next": ({"level": nxt["level"], "at": nxt["at"], "need": nxt["need"]}
                  if nxt else None),
-        "pass": [dict(row, claimed=row["level"] in taken,
+        "pass": [dict(row, bits=pass_bits(row["level"], tier), claimed=row["level"] in taken,
                       open=row["level"] <= level and row["level"] not in taken,
                       items=_item_list(row["items"])) for row in table],
+        "mult": PASS_TIER_MULT[tier - 1],
+        "mult_next": PASS_TIER_MULT[tier] if tier < len(PASS_TIER_MULT) else None,
+        "pass_levels": PASS_LEVELS,
+        "pass_total": PASS_TOTAL,
+        "tiers": {str(t): TIER_STYLE[t]["ink"] for t in TIER_STYLE},
         "pass_open": len(opened),
         "rooms": rooms,
         "claimed": len(claimed),
-        "bits_earned": int(db.execute(select(func.coalesce(func.sum(QuestClaim.bits), 0))
-                                      .where(QuestClaim.user_id == user.id)).scalar() or 0),
+        "bits_earned": bits_earned,
+        "stats": {"done": len(claimed), "xp": xp, "pass_done": len(taken),
+                  "bits": bits_earned, "fragments": mine, "owed": owed},
     }
 
 
@@ -3782,11 +3944,13 @@ def pass_claim(db, user, level=None, everything=False, now=None) -> list:
         want = [row for row in want if row["level"] == level]
     if not want:
         raise Refused("Nothing to claim on the pass yet.")
+    tier = quest_tier_of(db, user)
     got = []
     for row in want:
-        items = _pay(db, user.id, row["bits"], row["items"], "pass%02d" % row["level"])
+        bits = pass_bits(row["level"], tier)             # the tier you hold when you claim
+        items = _pay(db, user.id, bits, row["items"], "pass%03d" % row["level"])
         db.add(PassClaim(user_id=user.id, level=row["level"]))
-        got.append({"level": row["level"], "bits": row["bits"],
+        got.append({"level": row["level"], "bits": bits,
                     "items": _item_list(row["items"]), "paid": items})
     db.commit()
     return got
@@ -4089,8 +4253,7 @@ def top_bar(mark, user, pills="", links=""):
 
 
 def realm_page(user, payload, admin=False, banner="") -> str:
-    links = ('<button class="btn" id=mystats type=button>My stats</button>'
-             + ('<a class=btn href="/admin">Admin</a>' if admin else "")
+    links = (('<a class=btn href="/admin">Admin</a>' if admin else "")
              + '<a class=btn href="/logout">Log out</a>')
     pills = ('<span class="pill acc">Tier %d &middot; %s</span>'
              % (payload["tier"], esc(payload["tier_name"])))
@@ -4101,8 +4264,7 @@ def realm_page(user, payload, admin=False, banner="") -> str:
             .replace("__TIERLINE__", esc(payload["tier_long"]))
             .replace("__READY__", str(payload.get("ready") or 0))
             .replace("__LEVEL__", str(payload.get("level") or 0)))
-    return page(body + STATS_MODAL + MY_STATS_JS, title="Real Humans Realm", wheel=4,
-                banner=banner)
+    return page(body, title="Real Humans Realm", wheel=4, banner=banner)
 
 
 REALM_PAGE = """<style>__CSS__</style>
@@ -4147,6 +4309,15 @@ __TOP__
 """
 
 
+def reset_form() -> str:
+    """Only while the palace is being tested: take everything it has made back out."""
+    return ("""<form class=resetform method=post action="/admin/quests/reset"
+  onsubmit="return confirm('Wipe every quest, claim, quest XP, quest BITS and quest item?')">
+  <button type=submit>Reset all quests (admin, testing)</button>
+  <span class=hint>Empties the battles, the claims, the pass and the quest BITS. Wheel
+  spins are untouched.</span></form>""")
+
+
 def palace_page(user, board, admin=False, banner="") -> str:
     links = ('<a class=btn href="/">Realm</a>'
              '<button class="btn" id=mystats type=button>My stats</button>'
@@ -4181,7 +4352,8 @@ def palace_page(user, board, admin=False, banner="") -> str:
             .replace("__READY__", str(ready))
             .replace("__ROOMS__", "".join(cards))
             .replace("__PASSOPEN__", ("%d open levels" % board["pass_open"])
-                     if board["pass_open"] else "nothing open yet"))
+                     if board["pass_open"] else "nothing open yet")
+            .replace("__RESET__", (reset_form() if admin else "")))
     return page(body + STATS_MODAL + MY_STATS_JS, title="Real Humans Realm · Palace of Quests",
                 wheel=4, banner=banner)
 
@@ -4189,6 +4361,7 @@ def palace_page(user, board, admin=False, banner="") -> str:
 PALACE_PAGE = """<style>__CSS__</style>
 __TOP__
 __TEST__
+__RESET__
 <div class=lobbyhead>
   <div>
     <div class=lab>Palace of Quests</div>
@@ -4210,8 +4383,8 @@ __TEST__
   <div class=passart><span>XP</span><span>PASS</span></div>
   <div class=rbody><span class=rlabel>__PASSOPEN__</span>
     <h3>The golden pass</h3>
-    <p>Forty levels, claimed by hand, fed only by quest XP. It gets slower as it climbs and the
-    prizes get heavier at the end.</p>
+    <p>A hundred levels, claimed by hand, fed only by quest XP. A consumable every fourth
+    level, a pack every twenty-fifth, and the whole shelf at the hundredth.</p>
     <span class=rgo>Climb it &rarr;</span></div>
 </a>
 
@@ -4221,7 +4394,9 @@ rapid 8+0, anything with ULTRAbullet or Ultra League in it, Rapid League, Bundes
 name comes from Lichess, not from you.</p>
 <p><b>Seven tiers.</b> Your tier is the hierarchical title in the BITS Bank: Aspirant to Inner
 Member is tier 1, Core Member and Steward 2, Manager and Grand Manager 3, Leader 4, Elder,
-Patriarch and Ancestor 5, Immortal Disciple 6, Heavenly Guardian and above 7.</p>
+Patriarch and Ancestor 5, Immortal Disciple 6, Heavenly Guardian and above 7. Each tier has its
+own colour, taken from the bank, so a wall of cards tells you what is big and what is small at a
+glance. The lotus is tier 6 and the bolt is tier 7.</p>
 <p><b>Handing in a battle.</b> Click the quest you are chasing, paste the ids of the battles
 that should count, and the site asks Lichess for your score itself. A battle only counts once
 however many times it is handed in.</p>
@@ -4233,34 +4408,44 @@ an Elder does. Tier buys bigger prizes, not faster XP.</p>
 """
 
 
-def _quest_card(q, room_key) -> str:
+# --------------------------------------------------------------------------- the room page
+def _quest_card(q) -> str:
     prog = q["progress"]
-    chip = "Monument" if q["kind"] == "mega" else "Tier %d" % q["tier"]
-    items = "".join('<span title="%s">%s&nbsp;&times;%d</span>'
-                    % (esc(i["name"]), i["emoji"], i["qty"]) for i in q["items"])
-    if q["claimed"]:
-        btn = '<button class="btn" type=button disabled>Claimed</button>'
-    elif prog["done"]:
-        btn = '<button class="btn primary" type=button data-claim="%s">Claim</button>' % q["key"]
-    else:
-        btn = '<button class="btn" type=button data-open="%s">Hand in battles</button>' % q["key"]
-    return ("""<article class="qcard%(mega)s%(done)s" data-key="%(key)s" data-tier="%(tier)d"
+    ink = TIER_STYLE[q["tier"]]["ink"]
+    glyph = TIER_STYLE[q["tier"]]["glyph"]
+    mini = ('<button class="qmini" type=button data-claim="%s">Claim</button>' % q["key"]
+            if prog["done"] and not q["claimed"] else "")
+    return ("""<article class="qcard%(done)s" data-key="%(key)s" data-tier="%(tier)d"
   data-bits="%(bits)d" data-xp="%(xp)d" data-effort="%(effort)d" data-pct="%(pct)d"
-  data-done="%(isdone)d" data-claimed="%(isclaimed)d">
-  <div class=qc-top><div><h3>%(name)s <span class=qchip>%(chip)s</span></h3>
-    <p class=qline>%(line)s</p></div>
-    <div class=qpay><b>%(bitsx)s BITS</b><span>%(xpx)s XP%(items)s</span></div></div>
-  <div class=qbar><i style="width:%(pct)d%%"></i></div>
-  <div class=qc-foot><span class=qnote>%(note)s</span>%(btn)s</div>
-</article>""" % {"mega": " mega" if q["kind"] == "mega" else "",
-                 "done": " done" if q["claimed"] else "",
-                 "key": q["key"], "tier": q["tier"], "bits": q["bits"], "xp": q["xp"],
-                 "effort": q.get("effort") or 0, "pct": prog["pct"],
-                 "isdone": 1 if prog["done"] else 0,
-                 "isclaimed": 1 if q["claimed"] else 0,
-                 "name": esc(q["name"]), "chip": chip, "line": esc(q["line"]),
-                 "bitsx": fmt(q["bits"]), "xpx": fmt(q["xp"]), "items": items,
-                 "note": esc(prog.get("note") or ""), "btn": btn})
+  data-done="%(isdone)d" data-claimed="%(isclaimed)d" style="--ink:%(ink)s"
+  tabindex="0" role="button" aria-label="%(name)s">
+  %(mini)s
+  <div class=flip>
+    <div class="face front"><span class=qname>%(name)s</span>%(glyph)s</div>
+    <div class="face back"><b>%(bitsx)s</b><span>BITS</span>
+      <span class=qxp>%(xpx)s XP</span><span class=qpc>%(pct)d%%</span></div>
+  </div>
+</article>""" % {"done": " done" if q["claimed"] else "", "key": q["key"], "tier": q["tier"],
+                 "bits": q["bits"], "xp": q["xp"], "effort": q.get("effort") or 0,
+                 "pct": prog["pct"], "isdone": 1 if prog["done"] else 0,
+                 "isclaimed": 1 if q["claimed"] else 0, "ink": ink, "mini": mini,
+                 "name": esc(q["name"]),
+                 "glyph": ('<i class=tierglyph>%s</i>' % glyph) if glyph else "",
+                 "bitsx": fmt(q["bits"]), "xpx": fmt(q["xp"])})
+
+
+def _tier_rows(room) -> str:
+    out = []
+    for t in sorted({q["tier"] for q in room["quests"]}):
+        qs = [q for q in room["quests"] if q["tier"] == t]
+        style = TIER_STYLE[t]
+        out.append("""<section class=tierrow data-tier="%d" style="--ink:%s">
+  <h3 class=tierhead><span class=tiername>Tier %d &middot; %s</span>%s<span class=tierrule></span></h3>
+  <div class=cardgrid>%s</div>
+</section>""" % (t, style["ink"], t, esc(QUEST_TIER_NAME[t]),
+                 ('<i class="tierglyph big">%s</i>' % style["glyph"]) if style["glyph"] else "",
+                 "".join(_quest_card(q) for q in qs)))
+    return "".join(out)
 
 
 def room_page(user, board, room_key, admin=False, banner="") -> str:
@@ -4284,7 +4469,6 @@ def room_page(user, board, room_key, admin=False, banner="") -> str:
                         "need": q["progress"]["need"],
                         "done": q["progress"]["done"], "claimed": q["claimed"]}
                        for q in quests]}
-    cards = "".join(_quest_card(q, room_key) for q in quests)
     stats = room["stats"]
     body = (ROOM_PAGE
             .replace("__CSS__", PALACE_CSS)
@@ -4301,11 +4485,12 @@ def room_page(user, board, room_key, admin=False, banner="") -> str:
             .replace("__RUN__", fmt(stats["longest"]))
             .replace("__BATTLES__", fmt(stats["battles"]))
             .replace("__TierOpts__", tier_opts)
-            .replace("__CARDS__", cards)
+            .replace("__ROWS__", _tier_rows(room))
+            .replace("__QSTATS__", quest_stats_html(board))
             .replace("__DATA__", json_for_script(data))
             .replace("__JS__", ROOM_JS))
-    return page(body + STATS_MODAL + MY_STATS_JS,
-                title="Real Humans Realm · %s" % room["name"], wheel=4, banner=banner)
+    return page(body + QSTATS_JS, title="Real Humans Realm · %s" % room["name"], wheel=4,
+                banner=banner)
 
 
 ROOM_PAGE = """<style>__CSS__</style>
@@ -4327,10 +4512,9 @@ __TEST__
 <div class=toolbar>
   <label>Tier <select id=fTier>__TierOpts__</select></label>
   <label>Sort <select id=fSort>
-    <option value="effort">Difficulty (points of work)</option>
+    <option value="effort">Difficulty</option>
     <option value="bits">Reward</option>
     <option value="xp">XP</option>
-    <option value="tier">Tier</option>
     <option value="pct">Closest to done</option>
   </select></label>
   <label class=chk><input type=checkbox id=fReady> only what I can claim</label>
@@ -4338,10 +4522,11 @@ __TEST__
   <span class=hint id=fcount></span>
 </div>
 
-<div id=qlist>__CARDS__</div>
+<div id=qrows>__ROWS__</div>
+__QSTATS__
 
 <div class=qmask id=mask aria-hidden=true>
-  <div class=qdlg role=dialog aria-modal=true>
+  <div class=qdlg role=dialog aria-modal=true id=dlg>
     <div class=qd-head><span class=qchip id=dlgChip></span>
       <div class=spacer></div><button class="btn qd-x" type=button id=dlgX>&times;</button></div>
     <h2 id=dlgName></h2>
@@ -4382,40 +4567,39 @@ function esc(v){ return String(v == null ? '' : v).replace(/[&<>"]/g, function(c
 function money(n){ return Number(n || 0).toLocaleString(); }
 function $(id){ return document.getElementById(id); }
 
-/* ---- filtering and sorting, done on the cards already on the page ------------------ */
+/* ---- filtering: rows fall away whole, cards sort inside their row ------------------- */
 function listing(){
   var tier = Number($('fTier').value || 0);
   var ready = $('fReady').checked, hide = $('fHide').checked;
-  var cards = Array.prototype.slice.call(document.querySelectorAll('#qlist .qcard'));
-  function keep(c){
-    var t = Number(c.getAttribute('data-tier'));
-    var done = c.getAttribute('data-done') === '1';
-    var claimed = c.getAttribute('data-claimed') === '1';
-    if (tier && t !== tier) return false;
-    if (ready && !(done && !claimed)) return false;
-    if (hide && claimed) return false;
-    return true;
-  }
-  var shown = cards.filter(keep);
-  var by = $('fSort').value;
-  var num = function(c, a){ return Number(c.getAttribute(a) || 0); };
-  shown.sort(function(a, b){
-    var x, y;
-    if (by === 'bits' || by === 'xp' || by === 'tier' || by === 'effort') {
-      x = num(a, 'data-' + (by === 'effort' ? 'effort' : by));
-      y = num(b, 'data-' + (by === 'effort' ? 'effort' : by));
-      return x - y || num(a, 'data-tier') - num(b, 'data-tier');
-    }
-    return num(b, 'data-pct') - num(a, 'data-pct');          /* closest to done first */
+  var shown = 0, all = 0;
+  document.querySelectorAll('.tierrow').forEach(function(row){
+    var rowTier = Number(row.getAttribute('data-tier'));
+    var grid = row.querySelector('.cardgrid');
+    var cards = Array.prototype.slice.call(row.querySelectorAll('.qcard'));
+    var keep = cards.filter(function(c){
+      all++;
+      var done = c.getAttribute('data-done') === '1';
+      var claimed = c.getAttribute('data-claimed') === '1';
+      if (tier && rowTier !== tier) return false;
+      if (ready && !(done && !claimed)) return false;
+      if (hide && claimed) return false;
+      return true;
+    });
+    var by = $('fSort').value;
+    var num = function(c, a){ return Number(c.getAttribute(a) || 0); };
+    keep.sort(function(a, b){
+      if (by === 'pct') return num(b, 'data-pct') - num(a, 'data-pct');
+      return num(a, 'data-' + by) - num(b, 'data-' + by);
+    });
+    keep.forEach(function(c){ grid.appendChild(c); c.style.display = ''; });
+    cards.forEach(function(c){ if (keep.indexOf(c) < 0) c.style.display = 'none'; });
+    row.style.display = (tier && rowTier !== tier) ? 'none' : '';
+    shown += keep.length;
   });
-  var list = $('qlist');
-  shown.forEach(function(c){ list.appendChild(c); });
-  cards.forEach(function(c){ if (shown.indexOf(c) < 0) c.style.display = 'none'; });
-  shown.forEach(function(c){ c.style.display = ''; });
-  $('fcount').textContent = shown.length + ' of ' + cards.length + ' shown';
+  $('fcount').textContent = shown + ' of ' + all + ' shown';
 }
 
-/* ---- the dialog ------------------------------------------------------------------- */
+/* ---- the flip, then the overlay ---------------------------------------------------- */
 function payLine(q){
   var items = (q.items || []).map(function(i){ return i.emoji + ' ' + esc(i.name) + ' x' + i.qty; });
   return '<b>' + money(q.bits) + ' BITS</b> <span class=hint>' + money(q.xp) + ' XP' +
@@ -4426,6 +4610,8 @@ function openQuest(key){
   var q = Q[key];
   if (!q) return;
   OPEN = key;
+  var card = document.querySelector('.qcard[data-key="' + key + '"]');
+  if (card) $('dlg').style.setProperty('--ink', card.style.getPropertyValue('--ink'));
   $('dlgChip').textContent = q.kind === 'mega' ? 'Monument' : ('Tier ' + q.tier);
   $('dlgName').textContent = q.name;
   $('dlgLine').textContent = q.line;
@@ -4435,13 +4621,14 @@ function openQuest(key){
   paintDialog();
   $('mask').className = 'qmask on';
   $('mask').setAttribute('aria-hidden', 'false');
-  setTimeout(function(){ var el = $('dlgIds'); if (el && !q.claimed) el.focus(); }, 30);
+  setTimeout(function(){ var el = $('dlgIds'); if (el && !q.claimed) el.focus(); }, 60);
 }
 
 function closeQuest(){
   OPEN = null;
   $('mask').className = 'qmask';
   $('mask').setAttribute('aria-hidden', 'true');
+  document.querySelectorAll('.qcard.flipped').forEach(function(c){ c.classList.remove('flipped'); });
 }
 
 function paintDialog(){
@@ -4449,7 +4636,7 @@ function paintDialog(){
   if (!q) return;
   $('dlgBar').style.width = q.pct + '%';
   $('dlgNote').textContent = q.note || '';
-  var form = $('dlgForm'), box = $('dlgClaimBox'), btn = $('dlgClaim');
+  var form = $('dlgForm'), box = $('dlgClaimBox');
   if (q.claimed) {
     form.hidden = true; box.hidden = true;
     $('dlgNote').textContent = 'Claimed. ' + (q.note || '');
@@ -4457,10 +4644,10 @@ function paintDialog(){
   }
   form.hidden = false;
   box.hidden = !q.done;
-  btn.textContent = 'Claim ' + money(q.bits) + ' BITS and ' + money(q.xp) + ' XP';
+  $('dlgClaim').textContent = 'Claim ' + money(q.bits) + ' BITS and ' + money(q.xp) + ' XP';
 }
 
-/* ---- talking to the server -------------------------------------------------------- */
+/* ---- talking to the server --------------------------------------------------------- */
 function toast(text, bad){
   var t = $('qtoast');
   t.textContent = text;
@@ -4479,7 +4666,6 @@ async function post(url, body){
 }
 
 function absorb(board){
-  /* the same board the page was drawn from, refreshed: patch the cards in place */
   var room = (board.rooms || []).filter(function(r){ return r.key === ROOM.room; })[0];
   if (!room) return;
   room.quests.forEach(function(q){
@@ -4487,24 +4673,21 @@ function absorb(board){
     if (!mine) return;
     mine.pct = q.progress.pct; mine.done = q.progress.done;
     mine.claimed = q.claimed; mine.note = q.progress.note || '';
-    var card = document.querySelector('#qlist .qcard[data-key="' + q.key + '"]');
+    var card = document.querySelector('.qcard[data-key="' + q.key + '"]');
     if (!card) return;
     card.setAttribute('data-pct', q.progress.pct);
     card.setAttribute('data-done', q.progress.done ? '1' : '0');
     card.setAttribute('data-claimed', q.claimed ? '1' : '0');
     card.classList.toggle('done', !!q.claimed);
-    card.querySelector('.qbar i').style.width = q.progress.pct + '%';
-    card.querySelector('.qnote').textContent = q.progress.note || '';
-    var b = card.querySelector('[data-claim],[data-open]');
-    if (b) {
-      if (q.claimed) { b.outerHTML = '<button class="btn" type=button disabled>Claimed</button>'; }
-      else if (q.progress.done) {
-        b.className = 'btn primary'; b.setAttribute('data-claim', q.key);
-        b.removeAttribute('data-open'); b.textContent = 'Claim';
-      } else {
-        b.className = 'btn'; b.setAttribute('data-open', q.key);
-        b.removeAttribute('data-claim'); b.textContent = 'Hand in battles';
-      }
+    var pc = card.querySelector('.qpc');
+    if (pc) pc.textContent = q.progress.pct + '%';
+    var mini = card.querySelector('.qmini');
+    if (q.claimed || !q.progress.done) {
+      if (mini) mini.remove();
+    } else if (!mini) {
+      var b = document.createElement('button');
+      b.className = 'qmini'; b.type = 'button'; b.setAttribute('data-claim', q.key);
+      b.textContent = 'Claim'; card.insertBefore(b, card.firstChild);
     }
   });
   wire();
@@ -4523,7 +4706,7 @@ async function checkIds(){
         esc(r.note) + '</div>';
     }).join('') + (d.ready ? '<div class=hint>' + d.ready + ' quest' +
         (d.ready === 1 ? '' : 's') + ' in this room ' + (d.ready === 1 ? 'is' : 'are') +
-        ' ready to claim. Click the one you want.</div>' : '');
+        ' ready to claim.</div>' : '');
     $('dlgIds').value = '';
     if (d.quest) { var q = Q[d.quest.key]; if (q) { q.pct = d.quest.pct; q.done = d.quest.done;
       q.note = d.quest.note || ''; } }
@@ -4548,14 +4731,24 @@ async function claimQuest(key){
 
 /* ---- wiring ------------------------------------------------------------------------ */
 function wire(){
-  document.querySelectorAll('#qlist [data-claim]').forEach(function(b){
-    b.onclick = function(ev){ ev.stopPropagation(); claimQuest(b.getAttribute('data-claim')); };
+  document.querySelectorAll('[data-claim]').forEach(function(b){
+    if (b._wired) return;
+    b._wired = true;
+    b.addEventListener('click', function(ev){
+      ev.stopPropagation(); claimQuest(b.getAttribute('data-claim'));
+    });
   });
-  document.querySelectorAll('#qlist [data-open]').forEach(function(b){
-    b.onclick = function(ev){ ev.stopPropagation(); openQuest(b.getAttribute('data-open')); };
-  });
-  document.querySelectorAll('#qlist .qcard').forEach(function(c){
-    c.onclick = function(){ openQuest(c.getAttribute('data-key')); };
+  document.querySelectorAll('.qcard').forEach(function(c){
+    if (c._wired) return;
+    c._wired = true;
+    c.addEventListener('click', function(ev){
+      if (ev.target.closest('[data-claim]')) return;
+      var key = c.getAttribute('data-key');
+      var q = Q[key];
+      if (q && q.claimed) return;
+      c.classList.add('flipped');
+      setTimeout(function(){ if (c.classList.contains('flipped')) openQuest(key); }, 230);
+    });
   });
 }
 
@@ -4567,12 +4760,21 @@ $('dlgX').onclick = closeQuest;
 $('dlgCheck').onclick = checkIds;
 $('dlgClaim').onclick = function(){ if (OPEN) claimQuest(OPEN); };
 $('mask').onclick = function(ev){ if (ev.target === $('mask')) closeQuest(); };
-document.addEventListener('keydown', function(ev){ if (ev.key === 'Escape') closeQuest(); });
+document.addEventListener('keydown', function(ev){
+  if (ev.key === 'Escape') { closeQuest(); return; }
+  var on = document.activeElement;
+  if (on && on.classList && on.classList.contains('qcard') && (ev.key === 'Enter' || ev.key === ' ')) {
+    ev.preventDefault();
+    var key = on.getAttribute('data-key');
+    if (Q[key] && !Q[key].claimed) { on.classList.add('flipped'); openQuest(key); }
+  }
+});
 wire();
 listing();
 """
 
 
+# --------------------------------------------------------------------------- the pass
 def pass_page(user, board, admin=False, banner="") -> str:
     links = ('<a class=btn href="/quests">Palace</a><a class=btn href="/">Realm</a>'
              '<button class="btn" id=mystats type=button>My stats</button>'
@@ -4583,69 +4785,99 @@ def pass_page(user, board, admin=False, banner="") -> str:
         if not row["claimed"] and nxt is None:
             nxt = row["level"]
     for row in board["pass"]:
+        level = row["level"]
         state = "taken" if row["claimed"] else ("open" if row["open"] else "locked")
-        if row["level"] == nxt:
+        if level == nxt:
             state += " next"
+        if level == PASS_LEVELS:
+            state += " final"
+        elif level in PASS_PACKS:
+            state += " pack"
+        elif level % 4 == 0:
+            state += " small"
         items = "".join('<span class=pi title="%s">%s&nbsp;&times;%d</span>'
                         % (esc(i["name"]), i["emoji"], i["qty"]) for i in row["items"])
+        tag = ""
+        if level == PASS_LEVELS:
+            tag = '<span class="ptag gold">the last bundle</span>'
+        elif level in PASS_PACKS:
+            tag = '<span class="ptag cyan">pack</span>'
+        elif level % 4 == 0:
+            tag = '<span class="ptag violet">consumable</span>'
         if row["claimed"]:
             act = '<span class=pnote>taken</span>'
         elif row["open"]:
-            act = ('<button class="btn primary" type=button data-level="%d">Claim</button>'
-                   % row["level"])
-        elif row["level"] == nxt:
-            act = ('<span class=pnote>%s XP to go</span>' % fmt(max(0, row["at"] - board["xp"])))
+            act = '<button class="btn primary" type=button data-level="%d">Claim</button>' % level
+        elif level == nxt:
+            act = '<span class=pnote>%s XP to go</span>' % fmt(max(0, row["at"] - board["xp"]))
         else:
             act = '<span class=pnote>%s XP</span>' % fmt(row["at"])
-        rows.append("""<div class="pnode %(state)s" data-level="%(level)d">
-  <div class=medal>%(level)d</div>
-  <div class=pbody><b>%(bits)s BITS</b>%(items)s
-    <div class=pat>level %(level)d opens at %(at)s XP</div></div>
-  <div class=pact>%(act)s</div></div>""" % {"state": state, "level": row["level"],
-                                             "bits": fmt(row["bits"]), "items": items,
-                                             "at": fmt(row["at"]), "act": act})
+        rows.append("""<div class="plevel %(state)s" data-level="%(level)d">
+  <div class=pdot><span>%(level)d</span></div>
+  <div class=pcard><div class=pline><b>%(bits)s BITS</b>%(items)s%(tag)s</div>
+    <div class=pat>opens at %(at)s XP</div></div>
+  <div class=pact>%(act)s</div>
+</div>""" % {"state": state, "level": level, "bits": fmt(row["bits"]), "items": items,
+             "tag": tag, "at": fmt(row["at"]), "act": act})
     pct_from = board["level_at"] or 0
     pct_to = board["next"]["at"] if board["next"] else (board["level_at"] or 0)
     pct = (100 if not board["next"] else
            max(0, min(100, 100.0 * (board["xp"] - pct_from) / max(1, pct_to - pct_from))))
+    if board["mult_next"]:
+        mult = ('<b>Tier %d pays &times;%s.</b> One tier up pays &times;%s. The money is counted '
+                'when you claim, so if a promotion is close it is worth leaving the levels '
+                'sitting here until it lands.'
+                % (board["tier"], board["mult"], board["mult_next"]))
+    else:
+        mult = ('<b>Tier %d pays &times;%s</b>, the top of the ladder, so nothing is waiting above '
+                'this.' % (board["tier"], board["mult"]))
     body = (PASS_PAGE
             .replace("__CSS__", PALACE_CSS)
             .replace("__TOP__", top_bar("XP Pass", user, "", links))
             .replace("__TEST__", TESTBAR)
             .replace("__LEVEL__", str(board["level"]))
+            .replace("__LEVELS__", str(PASS_LEVELS))
             .replace("__XP__", fmt(board["xp"]))
+            .replace("__TOTAL__", fmt(PASS_TOTAL))
+            .replace("__MULT__", mult)
             .replace("__NEXT__", ("Level %d at %s XP &middot; %s to go"
                                   % (board["next"]["level"], fmt(board["next"]["at"]),
                                      fmt(max(0, board["next"]["at"] - board["xp"])))
                                   if board["next"] else "Every level is open."))
             .replace("__PCT__", "%.1f" % pct)
-            .replace("__OPEN__", (("Claim %d open" % board["pass_open"])
-                                  if board["pass_open"] else "Nothing open yet"))
+            .replace("__OPENNUM__", str(board["pass_open"]))
             .replace("__ROWS__", "".join(rows))
-            .replace("__TOTAL__", fmt(PASS_TOTAL))
+            .replace("__QSTATS__", quest_stats_html(board))
             .replace("__DATA__", json_for_script({"pass": board["pass"], "xp": board["xp"],
                                                   "level": board["level"]}))
             .replace("__JS__", PASS_JS))
-    return page(body + STATS_MODAL + MY_STATS_JS, title="Real Humans Realm · XP Pass", wheel=4,
-                banner=banner)
+    return page(body + QSTATS_JS, title="Real Humans Realm · XP Pass", wheel=4, banner=banner)
 
 
 PASS_PAGE = """<style>__CSS__</style>
 __TOP__
 __TEST__
 <div class=passhead>
-  <div><div class=lab>XP pass</div><h1>The golden pass</h1>
-    <p class=rhint>Forty levels, fed only by quest XP, claimed by hand, and nothing expires.
-    The next reward pulses. Everything above it is still in the dark.</p></div>
-  <div class=passsum><b id=pLevel>__LEVEL__</b><span>level</span>
-    <b id=pXp>__XP__</b><span>XP</span></div>
+  <div class=lab>XP pass</div>
+  <h1>The golden pass</h1>
+  <p class="rhint centre">__LEVELS__ levels, fed only by quest XP, claimed by hand, and nothing
+  expires. Every fourth level is a consumable, every twenty-fifth is a pack, and the hundredth is
+  the whole shelf at once. The levels past the end are already being written.</p>
+  <div class=passsum>
+    <div><b id=pLevel>__LEVEL__</b><span>level</span></div>
+    <div><b id=pXp>__XP__</b><span>XP of __TOTAL__</span></div>
+    <div><b id=pOpen role=button>__OPENNUM__</b><span id=pOpenLab>ready to claim</span></div>
+  </div>
+  <div class=pbar><i id=pFill style="width:__PCT__%"></i></div>
+  <div class="hint centre" id=pNext>__NEXT__</div>
 </div>
-<div class=passbar><div class=pbar><i id=pFill style="width:__PCT__%"></i></div>
-  <div class=plines><span class=hint id=pNext>__NEXT__</span>
-  <button class="btn primary" id=pAll type=button>__OPEN__</button></div></div>
+<div class=passmult>__MULT__</div>
 
 <div class=pass id=passList>__ROWS__</div>
-<footer>Real Humans &middot; XP Pass &middot; __TOTAL__ XP from level 1 to 40</footer>
+<div class=passend>More levels are being cut. When they are ready they will stand here, under
+  the last bundle.</div>
+__QSTATS__
+<footer>Real Humans &middot; XP Pass &middot; __TOTAL__ XP from level 1 to __LEVELS__</footer>
 <div class=qtoast off id=qtoast></div>
 <script>var PASS = __DATA__;</script>
 <script>__JS__</script>
@@ -4676,18 +4908,18 @@ function absorb(board){
   var next = null;
   board.pass.forEach(function(r){ if (!r.claimed && next === null) next = r.level; });
   board.pass.forEach(function(r){
-    var node = document.querySelector('.pnode[data-level="' + r.level + '"]');
+    var node = document.querySelector('.plevel[data-level="' + r.level + '"]');
     if (!node) return;
-    node.className = 'pnode ' + (r.claimed ? 'taken' : (r.open ? 'open' : 'locked')) +
-      (r.level === next ? ' next' : '');
+    node.classList.remove('taken', 'open', 'locked', 'next');
+    node.classList.add(r.claimed ? 'taken' : (r.open ? 'open' : 'locked'));
+    if (r.level === next) node.classList.add('next');
     var act = node.querySelector('.pact');
     if (r.claimed) act.innerHTML = '<span class=pnote>taken</span>';
     else if (r.open) act.innerHTML = '<button class="btn primary" type=button data-level="' +
       r.level + '">Claim</button>';
     else act.innerHTML = '<span class=pnote>' + money(r.at) + ' XP</span>';
   });
-  $('pAll').textContent = board.pass_open ? ('Claim ' + board.pass_open + ' open') : 'Nothing open';
-  $('pAll').disabled = !board.pass_open;
+  $('pOpen').textContent = board.pass_open;
   $('pLevel').textContent = board.level;
   wire();
 }
@@ -4703,17 +4935,58 @@ async function claim(body){
 }
 
 function wire(){
-  document.querySelectorAll('[data-level]').forEach(function(b){
+  document.querySelectorAll('.pact [data-level]').forEach(function(b){
     b.onclick = function(){ claim({level: Number(b.getAttribute('data-level'))}); };
   });
 }
-$('pAll').onclick = function(){ claim({all: true}); };
+$('pOpen').onclick = function(){
+  if (Number($('pOpen').textContent) > 0) claim({all: true});
+};
 wire();
 """
 
 
-PALACE_CSS = """
-/* ---- the realm and the palace: warm stone, not the wheels' green ---------------- */
+# --------------------------------------------------------------------------- quest stats
+def quest_stats_html(board) -> str:
+    """The card the palace's My stats button opens. Everything in it is already on the page."""
+    st = board.get("stats") or {}
+    frags = "".join('<span class=rrow><b>%s</b><span>%s</span></span>'
+                    % (fmt(q), esc(item_name(k)))
+                    for k, q in sorted((st.get("fragments") or {}).items()))
+    owed = "".join('<span class=rrow><b>%s</b><span>%s</span></span>'
+                   % (fmt(q), esc(item_name(k)))
+                   for k, q in sorted((st.get("owed") or {}).items()))
+    return ("""<div class=qstatcard id=qstatcard hidden>
+  <div class=lab>Your palace</div>
+  <div class=qsgrid>
+    <div><b>%s</b><span>quests claimed</span></div>
+    <div><b>%s</b><span>XP</span></div>
+    <div><b>%s / %s</b><span>pass claims</span></div>
+    <div><b>%s</b><span>BITS from quests</span></div>
+  </div>
+  <div class=qsrow><div class=lab>Fragments</div><div class=qslist>%s</div></div>
+  <div class=qsrow><div class=lab>Owed to you</div><div class=qslist>%s</div></div>
+  <button class="btn qd-x" type=button id=qstatsX>Close</button>
+</div>""" % (fmt(st.get("done") or 0), fmt(st.get("xp") or 0), fmt(st.get("pass_done") or 0),
+             fmt(PASS_LEVELS), fmt(st.get("bits") or 0),
+             frags or '<span class=hint>none yet</span>',
+             owed or '<span class=hint>nothing outstanding</span>'))
+
+
+QSTATS_JS = """
+<script>
+(function(){
+  var card = document.getElementById('qstatcard'), b = document.getElementById('mystats');
+  if (!card || !b) return;
+  b.addEventListener('click', function(){ card.hidden = !card.hidden; });
+  var x = document.getElementById('qstatsX');
+  if (x) x.addEventListener('click', function(){ card.hidden = true; });
+})();
+</script>
+"""
+
+
+PALACE_CSS = """/* ---- the realm and the palace: warm stone, not the wheels' green ---------------- */
 body[data-w="4"]{--acc:#e6b768;--acc2:#8a5f22;--glow:rgba(230,183,104,.4);
   --wash:#241c12;--wash2:#0b0906}
 
@@ -4721,6 +4994,7 @@ body[data-w="4"]{--acc:#e6b768;--acc2:#8a5f22;--glow:rgba(230,183,104,.4);
 .realmhead h1{font-family:Georgia,serif;font-weight:400;font-size:clamp(2.1rem,5vw,3.4rem);
   margin:6px 0 10px;letter-spacing:.01em}
 .rhint{color:var(--muted);font-size:.95rem;max-width:72ch;margin:0}
+.rhint.centre,.centre{text-align:center;margin-left:auto;margin-right:auto}
 .realmhead .rhint{margin:0 auto}
 
 .portals{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:18px;
@@ -4751,8 +5025,7 @@ body[data-w="4"]{--acc:#e6b768;--acc2:#8a5f22;--glow:rgba(230,183,104,.4);
 .testbar .ttag{flex:none;border-radius:8px;background:#f2b14e;color:#20160a;font-weight:800;
   font-size:.78rem;letter-spacing:.14em;text-transform:uppercase;padding:5px 9px;margin-top:4px}
 .testbar b{display:block;font-family:Georgia,serif;font-size:clamp(1.4rem,3vw,1.9rem);
-  line-height:1.22;
-  color:#ffd79a;margin-bottom:4px}
+  line-height:1.22;color:#ffd79a;margin-bottom:4px}
 .testbar p{margin:0;color:#f0ddc2;font-size:.98rem;max-width:78ch}
 
 /* ---- the lobby ----------------------------------------------------------------- */
@@ -4791,6 +5064,10 @@ body[data-w="4"]{--acc:#e6b768;--acc2:#8a5f22;--glow:rgba(230,183,104,.4);
   box-shadow:0 10px 30px -14px #f7d97a}
 .passart span{font-size:.95rem}
 
+.resetform{margin:0}
+.resetform button{border-color:rgba(248,113,113,.45);color:#fca5a5;padding:7px 12px;
+  font-size:.82rem}
+
 /* ---- a room ------------------------------------------------------------------- */
 .roomhero{margin:0 0 16px;border:1px solid var(--line);border-radius:18px;overflow:hidden;
   background:#0d0b08}
@@ -4806,53 +5083,81 @@ body[data-w="4"]{--acc:#e6b768;--acc2:#8a5f22;--glow:rgba(230,183,104,.4);
   text-transform:uppercase}
 .qstats b{font-variant-numeric:tabular-nums}
 
-.toolbar{display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin:0 0 14px;
+.toolbar{display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin:0 0 8px;
   padding:12px 14px;border:1px solid var(--line);border-radius:14px;background:rgba(255,255,255,.02)}
 .toolbar label{display:flex;gap:8px;align-items:center;color:var(--muted);font-size:.8rem;
   letter-spacing:.06em;text-transform:uppercase}
 .toolbar select{font:inherit;font-size:.86rem;text-transform:none;letter-spacing:0;
-  background:#0e131c;color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:7px 10px}
+  background:#0e131c;color:var(--ink);border:1px solid var(--line);border-radius:10px;
+  padding:7px 10px}
 .toolbar label.chk{text-transform:none;letter-spacing:0;font-size:.86rem;cursor:pointer}
 .toolbar input[type=checkbox]{accent-color:var(--acc);width:16px;height:16px}
 
-.qcard{border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:10px;
-  background:rgba(255,255,255,.015);cursor:pointer;transition:border-color .15s,transform .15s}
-.qcard:hover{border-color:var(--acc2);transform:translateY(-1px)}
-.qcard.mega{border-color:rgba(247,215,122,.5);
-  background:linear-gradient(180deg,rgba(247,215,122,.07),rgba(255,255,255,.01))}
-.qcard.mega h3{font-size:1.1rem}
-.qcard.done{opacity:.55}
-.qc-top{display:flex;gap:16px;justify-content:space-between;align-items:flex-start}
-.qcard h3{font-size:1rem;margin:0;font-weight:600}
-.qchip{font-size:.6rem;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);
-  border:1px solid var(--line);border-radius:6px;padding:1px 6px;margin-left:6px;
-  vertical-align:middle;font-weight:400}
-.qline{color:var(--muted);font-size:.87rem;margin:3px 0 0}
-.qpay{text-align:right;min-width:130px}
-.qpay b{display:block;font-variant-numeric:tabular-nums;font-size:.98rem}
-.qpay span{display:block;color:var(--muted);font-size:.74rem}
-.qbar{height:5px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden;
-  margin:10px 0 6px}
-.qbar i{display:block;height:100%;border-radius:99px;
-  background:linear-gradient(90deg,var(--acc2),var(--acc));transition:width .45s ease}
-.qcard.done .qbar i{background:var(--good)}
-.qc-foot{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
-.qnote{color:var(--muted);font-size:.74rem;font-variant-numeric:tabular-nums}
-.qc-foot .btn,.qc-foot button{padding:6px 12px;font-size:.8rem}
+/* one row per tier, each in that tier's colour */
+.tierhead{display:flex;align-items:center;gap:12px;margin:26px 0 10px;
+  font-family:inherit;font-weight:400;color:var(--ink);font-size:.76rem;letter-spacing:.16em;
+  text-transform:uppercase}
+.tiername{white-space:nowrap}
+.tierrule{flex:1;height:1px;opacity:.4;
+  background:linear-gradient(90deg,var(--ink),transparent)}
+.tierglyph{font-style:normal;font-size:.95rem;line-height:1}
+.tierglyph.big{font-size:1.15rem}
+.cardgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:12px}
 
-/* ---- the hand-in dialog -------------------------------------------------------- */
+/* ---- a quest card: name on the front, numbers on the back, flips on a click ----- */
+.qcard{position:relative;height:118px;border-radius:14px;cursor:pointer;perspective:900px;
+  border:1px solid var(--line);background:#12100c;
+  box-shadow:inset 0 0 0 1px var(--line);
+  border-color:var(--ink);
+  background:linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,.012))}
+.qcard.done{opacity:.45}
+.qcard .flip{position:absolute;inset:0;transform-style:preserve-3d;
+  transition:transform .5s cubic-bezier(.3,.8,.3,1)}
+.qcard.flipped .flip{transform:rotateY(180deg)}
+.face{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;
+  justify-content:center;gap:5px;padding:14px 12px;border-radius:13px;
+  backface-visibility:hidden;-webkit-backface-visibility:hidden;text-align:center}
+.face.front{border-radius:13px;
+  background:linear-gradient(180deg,rgba(255,255,255,.05),rgba(0,0,0,.18))}
+.face.front:after{content:'';position:absolute;inset:0;border-radius:13px;
+  background:var(--ink);opacity:.07;pointer-events:none}
+.face.back{transform:rotateY(180deg);background:#0b0a07;border:1px solid var(--ink)}
+.qname{position:relative;z-index:1;color:var(--ink);font-size:.92rem;line-height:1.25;
+  max-height:3.7em;overflow:hidden;
+  display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
+.face .tierglyph{position:absolute;top:6px;left:8px;opacity:.8}
+.face.back b{font-family:Georgia,serif;color:var(--ink);font-size:1.05rem}
+.face.back span{color:var(--muted);font-size:.72rem;letter-spacing:.06em}
+.face.back .qxp{color:var(--ink);opacity:.8}
+.qmini{position:absolute;top:6px;right:6px;z-index:3;padding:3px 9px;font-size:.7rem;
+  font-weight:700;border-radius:8px;border:0;color:#241a05;letter-spacing:.04em;
+  background:linear-gradient(180deg,#ffe9a8,#d8b25a);box-shadow:0 4px 12px -6px #000}
+.qmini:hover{transform:none;filter:brightness(1.08)}
+
+/* ---- the hand-in overlay -------------------------------------------------------- */
 .qmask{position:fixed;inset:0;z-index:80;display:none;align-items:center;justify-content:center;
-  padding:18px;background:rgba(5,4,3,.74)}
+  padding:18px;background:rgba(5,4,3,.76)}
 .qmask.on{display:flex}
 .qdlg{width:min(660px,100%);max-height:88vh;overflow:auto;background:#12100c;
-  border:1px solid var(--acc2);border-radius:18px;padding:20px 22px 22px;
-  box-shadow:0 40px 90px -40px #000}
-.qdlg h2{font-family:Georgia,serif;font-weight:400;font-size:1.35rem;margin:8px 0 4px}
+  border:1px solid var(--ink,var(--acc2));border-radius:18px;padding:20px 22px 22px;
+  box-shadow:0 40px 90px -40px #000, 0 0 0 1px rgba(255,255,255,.04) inset;
+  animation:pop .22s ease-out}
+@keyframes pop{from{transform:scale(.94);opacity:0}to{transform:scale(1);opacity:1}}
+.qdlg h2{font-family:Georgia,serif;font-weight:400;font-size:1.42rem;margin:8px 0 4px;
+  color:var(--ink,var(--ink))}
 .qd-head{display:flex;align-items:center;gap:10px}
-.qd-x{padding:2px 10px;font-size:1.1rem;line-height:1.2}
+.qd-x{padding:2px 10px;font-size:1.05rem;line-height:1.3}
+.qchip{font-size:.6rem;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);
+  border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-weight:400}
+.qline{color:var(--muted);font-size:.9rem;margin:3px 0 0}
+.qbar{height:6px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden;
+  margin:12px 0 6px}
+.qbar i{display:block;height:100%;border-radius:99px;
+  background:linear-gradient(90deg,var(--acc2),var(--ink,var(--acc)));transition:width .45s ease}
+.qnote{color:var(--muted);font-size:.78rem;font-variant-numeric:tabular-nums}
 .qd-pay{margin:12px 0 16px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;
   background:rgba(255,255,255,.02)}
-.qd-pay b{font-variant-numeric:tabular-nums}
+.qd-pay b{font-variant-numeric:tabular-nums;color:var(--ink,var(--acc))}
 .qd-row{display:flex;gap:10px;align-items:center;margin-top:8px;flex-wrap:wrap}
 textarea{width:100%;font:inherit;font-size:.9rem;background:#0b0a07;color:var(--ink);
   border:1px solid var(--line);border-radius:10px;padding:9px 11px;resize:vertical}
@@ -4867,50 +5172,105 @@ textarea{width:100%;font:inherit;font-size:.9rem;background:#0b0a07;color:var(--
   color:var(--ink);font-size:.9rem;box-shadow:0 12px 40px -12px var(--glow)}
 .qtoast.off{display:none}
 
+/* ---- your palace, the card behind My stats ------------------------------------- */
+.qstatcard{position:fixed;right:16px;top:74px;z-index:85;width:min(380px,92vw);
+  background:#141109;border:1px solid var(--acc);border-radius:16px;padding:16px 18px;
+  box-shadow:0 30px 70px -30px #000}
+.qsgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0 14px}
+.qsgrid div{border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+.qsgrid b{display:block;font-variant-numeric:tabular-nums;font-size:1.05rem}
+.qsgrid span{color:var(--muted);font-size:.64rem;letter-spacing:.1em;text-transform:uppercase}
+.qsrow{margin:0 0 12px}
+.qslist{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.rrow{display:inline-flex;gap:6px;align-items:baseline;border:1px solid var(--line);
+  border-radius:8px;padding:3px 8px;font-size:.8rem}
+.rrow b{font-variant-numeric:tabular-nums;color:var(--acc)}
+
 /* ---- the golden pass ----------------------------------------------------------- */
-.passhead{display:flex;gap:24px;justify-content:space-between;align-items:flex-end;
-  flex-wrap:wrap;margin:0 0 14px}
+.passhead{text-align:center;margin:0 0 16px}
 .passhead h1{font-family:Georgia,serif;font-weight:400;font-size:clamp(1.9rem,4vw,2.8rem);
   margin:6px 0 8px;color:#f7dc8a}
-.passsum{display:flex;gap:18px;align-items:baseline}
-.passsum b{font-family:Georgia,serif;font-size:2rem;color:#f7dc8a;
-  font-variant-numeric:tabular-nums}
-.passsum span{color:var(--muted);font-size:.64rem;letter-spacing:.14em;text-transform:uppercase}
-.passbar{margin:0 0 22px}
-.pbar{height:12px;border-radius:99px;background:rgba(255,255,255,.07);overflow:hidden;
-  box-shadow:inset 0 1px 3px rgba(0,0,0,.6)}
+.passsum{display:flex;justify-content:center;gap:34px;margin:16px 0 12px;flex-wrap:wrap}
+.passsum div{display:flex;flex-direction:column;align-items:center;gap:2px}
+.passsum b{font-family:Georgia,serif;font-size:1.85rem;color:#f7dc8a;
+  font-variant-numeric:tabular-nums;line-height:1.1}
+.passsum span{color:var(--muted);font-size:.62rem;letter-spacing:.14em;text-transform:uppercase}
+#pOpen{cursor:pointer}
+#pOpen:hover{color:#fff3c4}
+.pbar{max-width:520px;margin:0 auto;height:12px;border-radius:99px;
+  background:rgba(255,255,255,.07);overflow:hidden;box-shadow:inset 0 1px 3px rgba(0,0,0,.6)}
 .pbar i{display:block;height:100%;border-radius:99px;
   background:linear-gradient(90deg,#8a6620,#f7dc8a);transition:width .5s ease}
-.plines{display:flex;gap:12px;align-items:center;justify-content:space-between;
-  margin-top:8px;flex-wrap:wrap}
+#pNext{margin-top:10px}
+.passmult{max-width:660px;margin:0 auto 26px;text-align:center;padding:12px 16px;
+  border:1px dashed rgba(247,220,138,.45);border-radius:14px;color:#e8d9b4;font-size:.9rem;
+  background:rgba(247,220,138,.05)}
+.passmult b{color:#f7dc8a}
 
-.pass{position:relative;padding-left:66px;margin-bottom:40px}
-.pass:before{content:'';position:absolute;left:23px;top:10px;bottom:10px;width:6px;
-  border-radius:4px;background:linear-gradient(180deg,#6b4e10,#f7dc8a 10%,#c9a43c 55%,
-  #f7e8b6 90%,#6b4e10);box-shadow:0 0 20px rgba(247,220,138,.3)}
-.pnode{position:relative;display:grid;grid-template-columns:52px 1fr auto;gap:14px;
-  align-items:center;margin:0 0 12px;padding:12px 16px;border-radius:14px;
-  border:1px solid #3a3222;background:linear-gradient(180deg,#1a1710,#12100b)}
-.pnode:before{content:'';position:absolute;left:-50px;top:50%;margin-top:-10px;width:20px;
-  height:20px;border-radius:50%;border:3px solid #a98a3e;background:#0d0b07}
-.pnode.open:before{background:#f7dc8a;box-shadow:0 0 14px #f7dc8a}
-.pnode.taken:before{background:#6b6350;border-color:#4a4335}
-.pnode.taken{opacity:.5}
-.pnode.locked{opacity:.42;filter:grayscale(1)}
-.pnode.next{animation:pulse 1.7s ease-in-out infinite;border-color:#f7d97a}
-@keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(247,220,138,0)}
-  50%{box-shadow:0 0 26px 2px rgba(247,220,138,.42)}}
-.medal{width:52px;height:52px;border-radius:50%;display:flex;align-items:center;
-  justify-content:center;font-family:Georgia,serif;font-size:1.15rem;font-weight:700;
-  color:#2a1e06;background:linear-gradient(160deg,#f7e8b6,#c9a43c 60%,#8a6620);
-  box-shadow:inset 0 1px 2px rgba(255,255,255,.5)}
-.pnode.locked .medal,.pnode.taken .medal{background:#2a2620;color:#8a8272;
-  box-shadow:none}
-.pbody b{font-variant-numeric:tabular-nums;color:#f7dc8a}
-.pat{color:var(--muted);font-size:.74rem;margin-top:2px}
-.pi{font-size:.82rem;margin-left:8px}
-.pact .btn,.pact button{padding:6px 14px;font-size:.84rem}
-.pnote{color:var(--muted);font-size:.78rem;font-variant-numeric:tabular-nums}
+.pass{position:relative;max-width:680px;margin:0 auto 10px;padding:0}
+.pass:before{content:'';position:absolute;left:28px;top:6px;bottom:6px;width:6px;
+  border-radius:4px;background:linear-gradient(180deg,#6b4e10,#f7dc8a 8%,#c9a43c 55%,
+  #f7e8b6 92%,#6b4e10);box-shadow:0 0 20px rgba(247,220,138,.28)}
+.plevel{position:relative;display:grid;grid-template-columns:62px minmax(0,1fr) 132px;
+  gap:14px;align-items:center;margin:0 0 10px}
+.pdot{width:32px;height:32px;border-radius:50%;display:flex;align-items:center;
+  justify-content:center;justify-self:center;font-size:.76rem;font-weight:700;
+  font-variant-numeric:tabular-nums;background:#0d0b07;border:3px solid #a98a3e;color:#c9b98a;
+  transition:transform .2s ease}
+.pcard{border:1px solid #3a3222;border-radius:13px;padding:10px 14px;
+  background:linear-gradient(180deg,#1a1710,#12100b);min-width:0}
+.pline{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap}
+.pline b{font-variant-numeric:tabular-nums;color:#f7dc8a}
+.pat{color:var(--muted);font-size:.72rem;margin-top:2px;font-variant-numeric:tabular-nums}
+.pi{font-size:.82rem;margin-left:4px}
+.ptag{font-size:.58rem;letter-spacing:.1em;text-transform:uppercase;border-radius:5px;
+  padding:1px 6px;border:1px solid currentColor;margin-left:6px}
+.ptag.violet{color:#c3a9f7}
+.ptag.cyan{color:#67e8f9}
+.ptag.gold{color:#f7dc8a}
+.pact{text-align:right;min-width:0}
+.pact .btn,.pact button{padding:6px 12px;font-size:.8rem;white-space:nowrap}
+.pnote{color:var(--muted);font-size:.76rem;font-variant-numeric:tabular-nums}
+
+/* milestones: a fragment every fourth level, a pack every twenty-fifth */
+.plevel.small .pdot{border-color:#c3a9f7;color:#e4d6ff;background:#171226}
+.plevel.pack .pdot{width:40px;height:40px;border-color:#67e8f9;color:#c8f7ff;
+  background:#08222a;box-shadow:0 0 16px rgba(103,232,249,.45)}
+.plevel.final .pdot{width:48px;height:48px;border-color:#f7dc8a;color:#2a1e06;
+  background:linear-gradient(160deg,#f7e8b6,#c9a43c 60%,#8a6620);
+  box-shadow:0 0 26px rgba(247,220,138,.6)}
+
+/* claimed and future */
+.plevel.taken{opacity:.45}
+.plevel.taken .pdot{background:#2a2620;border-color:#4a4335;color:#8a8272}
+.plevel.locked .pdot{border-color:#4a4335;color:#6b6350}
+.plevel.locked .pcard{background:#100e0a;border-color:#2b2418}
+.plevel.locked .pline b{color:#8a7d5f}
+.plevel.open .pdot{background:#f7dc8a;border-color:#f7dc8a;color:#2a1e06;
+  box-shadow:0 0 16px rgba(247,220,138,.55)}
+.plevel.open .pcard{border-color:rgba(247,220,138,.6);
+  background:linear-gradient(180deg,rgba(247,220,138,.10),rgba(247,220,138,.02))}
+
+/* the level the player is working towards: light, dark, light */
+.plevel.next .pdot{animation:dotflicker 2.8s ease-in-out infinite}
+.plevel.next .pcard{animation:cardflicker 2.8s ease-in-out infinite}
+@keyframes dotflicker{
+  0%,100%{background:#f9e7a8;border-color:#f9e7a8;color:#2a1e06;
+    box-shadow:0 0 26px rgba(249,231,168,.85)}
+  50%{background:#241d0d;border-color:#5a4a22;color:#7a6a3a;box-shadow:none}
+}
+@keyframes cardflicker{
+  0%,100%{border-color:#f9e7a8;
+    background:linear-gradient(180deg,rgba(249,231,168,.18),rgba(249,231,168,.04));
+    box-shadow:0 0 26px -6px rgba(249,231,168,.5)}
+  50%{border-color:#3a3222;background:#0f0d09;box-shadow:none}
+}
+@media (prefers-reduced-motion: reduce){
+  .plevel.next .pdot,.plevel.next .pcard{animation:none}
+  .qcard .flip{transition:none}
+}
+.passend{max-width:620px;margin:26px auto 34px;text-align:center;color:var(--muted);
+  font-size:.86rem;border-top:1px dashed #3a3222;padding-top:18px}
 """
 
 
