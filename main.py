@@ -70,8 +70,11 @@ Rules this file implements
                        points, runs of them, and a Fibonacci ladder. Nothing looks at a rating
                        or a win rate, so nothing can be sandbagged. A player enters a battle
                        id, Lichess is asked for the score, and claiming recomputes the lot
-* the XP pass        = 40 levels fed only by quest XP, paid by hand, and rewards that arrive
-                       quickly at the start, thin out in the middle and get heavy at the end
+* the XP pass        = 100 levels fed only by quest XP, paid by hand. A whole Booster every
+                       fourth level, a checkpoint pack every twenty-fifth, the whole shelf at
+                       the hundredth, and a whole pass is worth about what that tier has
+                       earned in total (70M at a Heavenly Guardian). The money is counted when
+                       the level is claimed, so a promotion in sight is worth waiting for
 * reload before the spin settles = the wager is gone, the sweep keeps it
 * admin              = the Lichess account in BS_ADMIN_LICHESS (CC_Prestiged)
 
@@ -87,6 +90,7 @@ import hmac
 import io
 import json
 import os
+import re
 import secrets
 import time
 import urllib.error
@@ -383,8 +387,9 @@ FRAGMENTS = {
     "frag_x3": "bits_x3",
     "frag_x5": "bits_x5",
     "frag_x10": "bits_x10",
+    "frag_x20": "bits_x20",
 }
-FRAGMENT_ORDER = ["frag_x2", "frag_x3", "frag_x5", "frag_x10"]
+FRAGMENT_ORDER = ["frag_x2", "frag_x3", "frag_x5", "frag_x10", "frag_x20"]
 FRAGMENTS_PER_BOOSTER = 3
 
 # Logo prizes can be sold back for BITS on Wheel I. The awards come off the obligations list
@@ -1123,6 +1128,12 @@ COLUMN_ADDITIONS = [
     ("spins", "note", "short_text"),
     ("free_spins", "wheel", "wheel_number"),
     ("fragments", "source", "short_text"),
+    ("quest_battles", "rank", "number"),
+    ("quest_battles", "teams", "number"),
+    ("quest_battles", "division", "number"),
+    ("quest_battles", "moved", "number"),
+    ("quest_scores", "place", "number"),
+    ("quest_scores", "arena", "number"),
 ]
 
 
@@ -1131,7 +1142,8 @@ def column_ddl(table, column, kind, dialect="sqlite") -> str:
     types = {"stamp": stamp,
              "bool": "BOOLEAN DEFAULT FALSE" if dialect == "sqlite" else "BOOLEAN DEFAULT FALSE",
              "wheel_number": "INTEGER DEFAULT 1",
-             "short_text": "VARCHAR(48) DEFAULT ''"}
+             "short_text": "VARCHAR(48) DEFAULT ''",
+             "number": "INTEGER DEFAULT 0"}
     return "ALTER TABLE %s ADD COLUMN %s %s" % (table, column, types[kind])
 
 
@@ -1145,7 +1157,14 @@ def ensure_columns(strict=False):
     dialect = engine.dialect.name
     problems = []
     try:
-        have = {t: {c["name"] for c in inspect(engine).get_columns(t)}
+        # SQLAlchemy hangs one inspector off the engine and remembers what it has read, so a
+        # second call in the same process would work from a stale picture. Start clean.
+        inspector = inspect(engine)
+        try:
+            inspector.clear_cache()
+        except Exception:                                        # noqa: BLE001
+            pass
+        have = {t: {c["name"] for c in inspector.get_columns(t)}
                 for t in {row[0] for row in COLUMN_ADDITIONS}}
     except Exception as exc:                                     # noqa: BLE001
         if strict:
@@ -1446,6 +1465,9 @@ a{color:var(--acc)}
 header.top{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:18px}
 .brand{font-family:Georgia,'Times New Roman',serif;font-size:1.32rem}
 .brand b{color:var(--acc)}
+a.brand{color:var(--ink);text-decoration:none;border-radius:8px;padding:2px 4px;margin-left:-4px}
+a.brand:hover b{text-decoration:underline}
+a.brand:hover{background:rgba(255,255,255,.04)}
 .spacer{flex:1}
 .card{background:linear-gradient(180deg,rgba(255,255,255,.045),rgba(255,255,255,.015));
 border:1px solid var(--line);border-radius:18px;padding:22px}
@@ -2449,8 +2471,7 @@ def index_page(user, payload, delta, admin=False, banner=""):
           .replace("__CODES__", json_for_script(EMOJI_CODES)))
     # The stats card is for everyone, the admin link is not. Both sit on the right, the same
     # way round on every page.
-    nav = ('<a class=btn href="/">Realm</a>'
-           '<button class="btn" id=mystats type=button>My stats</button>'
+    nav = ('<button class="btn" id=mystats type=button>My stats</button>'
            + ('<a class=btn href="/admin">Admin</a>' if admin else ""))
     rank = user.bank_rank or ""
     multi = payload["multi"]
@@ -2465,7 +2486,7 @@ def index_page(user, payload, delta, admin=False, banner=""):
                 'is not in the BITS Bank yet, say so in the team chat and it gets added.</div>'
                 % esc(BITS_HELP))
     return page(title="Real Humans Realm \u00b7 Mystery BITS", body="""
-<header class=top><div class=brand>Real Humans \u00b7 <b>Mystery BITS</b></div>
+<header class=top><a class=brand href="/" title="Back to the realm">Real Humans \u00b7 <b>Mystery BITS</b></a>
 <div class=spacer></div><span class=pill>@%s</span>%s%s
 <a class=btn href="/logout">Log out</a></header>
 %s
@@ -2596,7 +2617,7 @@ def emoji_of(label):
 
 
 FRAG_NAMES = {"frag_x2": "x2 Fragment", "frag_x3": "x3 Fragment", "frag_x5": "x5 Fragment",
-              "frag_x10": "x10 Fragment"}
+              "frag_x10": "x10 Fragment", "frag_x20": "x20 Fragment"}
 
 
 def item_name(key):
@@ -2939,6 +2960,14 @@ color:var(--muted);line-height:1.5}
 .pm-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:4px}
 .pm-name{font-family:Georgia,serif;font-size:1.35rem}
 .pm-x{margin-left:auto;padding:6px 13px;border-radius:10px}
+.pm-tabs{display:flex;gap:4px;margin:14px 0 0;border-bottom:1px solid var(--line)}
+.pm-tabs button{background:none;border:0;border-bottom:2px solid transparent;color:var(--muted);
+  font:inherit;font-size:.86rem;letter-spacing:.06em;text-transform:uppercase;
+  padding:9px 16px;cursor:pointer;border-radius:8px 8px 0 0}
+.pm-tabs button:hover{color:var(--ink);background:rgba(255,255,255,.03)}
+.pm-tabs button.on{color:var(--acc);border-bottom-color:var(--acc);background:rgba(255,255,255,.03)}
+.pane{display:none;padding-top:4px}
+.pane.on{display:block}
 .pm-sum{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:10px;margin:16px 0}
 .pm-sum div{border:1px solid var(--line);border-radius:12px;padding:10px 12px}
 .pm-sum span{display:block;font-size:.66rem;letter-spacing:.1em;text-transform:uppercase;
@@ -2960,6 +2989,14 @@ color:var(--muted);line-height:1.5}
 .pm-wheels div{border:1px solid var(--line);border-radius:12px;padding:8px 12px;font-size:.84rem}
 .pm-wheels b{color:var(--acc)}
 .pm-wheels .off{opacity:.55}
+.pm-rooms{margin-top:6px;border-top:1px solid var(--line)}
+.pm-room{display:grid;grid-template-columns:minmax(0,1fr) repeat(3,auto);gap:10px;
+  align-items:baseline;padding:8px 0;border-bottom:1px solid rgba(255,255,255,.06);
+  font-size:.87rem}
+.pm-room .rn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pm-room b{font-variant-numeric:tabular-nums;color:var(--ink)}
+.pm-room i{font-style:normal;color:var(--muted);font-size:.7rem;letter-spacing:.08em;
+  text-transform:uppercase;display:block}
 </style>
 <div id=pmodal role=dialog aria-modal=true aria-label="Player">
   <div class=pm-card>
@@ -2969,28 +3006,48 @@ color:var(--muted);line-height:1.5}
       <span class=pill id=pmTitle></span>
       <button class=pm-x id=pmClose type=button>Close &times;</button>
     </div>
-    <div class=pm-wheels id=pmWheels></div>
-    <div class=pm-sum id=pmSum></div>
-    <div class=pm-two>
-      <div>
-        <div class="lab pm-sec">Fragments, kept for good</div>
-        <div id=pmFrags></div>
-      </div>
-      <div>
-        <div class="lab pm-sec">Owed now</div>
-        <div id=pmOwed></div>
-        <div class="lab pm-sec">Won in total</div>
-        <div id=pmEver class=hint></div>
-      </div>
+    <div class=pm-tabs id=pmTabs>
+      <button type=button data-tab=overall class=on>Overall</button>
+      <button type=button data-tab=spins>Spins</button>
+      <button type=button data-tab=quests>Quests</button>
     </div>
-    <div class="lab pm-sec">Spins</div>
-    <div class=pm-table>
-      <table>
-        <thead><tr><th>When</th><th>Wheel</th><th>Wager</th><th>Landed</th><th>Status</th>
-          <th>Cost</th><th>Paid / owed</th></tr></thead>
-        <tbody id=pmBody></tbody>
-      </table>
-    </div>
+
+    <section class="pane on" data-pane=overall>
+      <div class=pm-sum id=pmSum></div>
+      <div class=pm-two>
+        <div>
+          <div class="lab pm-sec">Fragments, kept for good</div>
+          <div id=pmFrags></div>
+          <div class="hint" style="margin-top:6px">Three of the same kind make the Booster
+            on their own, from a wheel or from a quest.</div>
+        </div>
+        <div>
+          <div class="lab pm-sec">Owed to you</div>
+          <div id=pmOwed></div>
+          <div class="lab pm-sec">Won in total</div>
+          <div id=pmEver class=hint></div>
+        </div>
+      </div>
+    </section>
+
+    <section class=pane data-pane=spins>
+      <div class="lab pm-sec">Wheels</div>
+      <div class=pm-wheels id=pmWheels></div>
+      <div class=pm-sum id=pmSpinSum></div>
+      <div class=pm-table>
+        <table>
+          <thead><tr><th>When</th><th>Wheel</th><th>Wager</th><th>Landed</th><th>Status</th>
+            <th>Cost</th><th>Paid / owed</th></tr></thead>
+          <tbody id=pmBody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class=pane data-pane=quests>
+      <div class=pm-sum id=pmQuestSum></div>
+      <div class="lab pm-sec">The seven rooms</div>
+      <div class=pm-rooms id=pmRooms></div>
+    </section>
   </div>
 </div>
 <script>
@@ -3012,29 +3069,39 @@ color:var(--muted);line-height:1.5}
         '<span class=mono>' + money(p[2]) + '</span></div>';
     }).join('');
   }
-  async function open(url){
+  function boxes(box, pairs){
+    box.innerHTML = pairs.map(function(p){
+      return '<div><span>' + p[0] + '</span><b>' + p[1] + '</b></div>';
+    }).join('');
+  }
+  function tab(name){
+    document.querySelectorAll('#pmTabs button').forEach(function(b){
+      b.classList.toggle('on', b.getAttribute('data-tab') === name);
+    });
+    document.querySelectorAll('#pmodal .pane').forEach(function(p){
+      p.classList.toggle('on', p.getAttribute('data-pane') === name);
+    });
+  }
+  document.querySelectorAll('#pmTabs button').forEach(function(b){
+    b.addEventListener('click', function(){ tab(b.getAttribute('data-tab')); });
+  });
+
+  async function open(url, which){
     var r = await fetch(url, {cache: 'no-store'});
     if (!r.ok) { alert('Could not load those stats.'); return; }
-    var d = await r.json(), s = d.summary;
+    var d = await r.json(), s = d.summary, q = d.quests || {};
     document.getElementById('pmName').textContent = '@' + d.display;
     document.getElementById('pmRank').textContent = d.rank || 'no rank';
     document.getElementById('pmTitle').textContent = d.title || 'no title';
-    document.getElementById('pmWheels').innerHTML = d.progress.map(function(p){
-      var open = p.unlocked;
-      return '<div class="' + (open ? '' : 'off') + '">' + p.numeral + ' \u00b7 ' + p.name +
-        '<br><b>' + (open ? 'open' : 'locked') + '</b> \u00b7 ' +
-        money(p.have) + ' / ' + money(p.need) + ' ' + p.unit + '</div>';
-    }).join('');
-    document.getElementById('pmSum').innerHTML = [
-      ['Spins', money(s.spins)], ['Collected', money(s.collected)],
-      ['Left early', money(s.forfeited)], ['Staked', money(s.staked)],
-      ['Paid back', money(s.won)], ['Net', money(s.won - s.staked)],
-      ['Biggest win', money(s.best)],
-      ['Quest XP', money(d.quests ? d.quests.xp : 0)],
-      ['Quests claimed', money(d.quests ? d.quests.claimed : 0)]
-    ].map(function(p){
-      return '<div><span>' + p[0] + '</span><b>' + p[1] + '</b></div>';
-    }).join('');
+
+    /* ---- overall: the two worlds added up ---- */
+    boxes(document.getElementById('pmSum'), [
+      ['In the bank', money(d.bank)], ['Available', money(d.delta)],
+      ['Pass level', money(q.level) + ' / ' + money(q.pass_levels)],
+      ['Quest BITS', money(q.bits)],
+      ['Spins', money(s.spins)], ['Net from spins', money(s.won - s.staked)],
+      ['Biggest win', money(s.best)], ['Quests claimed', money(q.claimed)]
+    ]);
 
     document.getElementById('pmFrags').innerHTML = d.fragments.length
       ? d.fragments.map(function(f){
@@ -3053,6 +3120,17 @@ color:var(--muted);line-height:1.5}
           .join(' \u00b7 ')
       : 'Nothing ever won.';
 
+    /* ---- spins ---- */
+    document.getElementById('pmWheels').innerHTML = d.progress.map(function(p){
+      var open = p.unlocked;
+      return '<div class="' + (open ? '' : 'off') + '">' + p.numeral + ' \u00b7 ' + p.name +
+        '<br><b>' + (open ? 'open' : 'locked') + '</b> \u00b7 ' +
+        money(p.have) + ' / ' + money(p.need) + ' ' + p.unit + '</div>';
+    }).join('');
+    boxes(document.getElementById('pmSpinSum'), [
+      ['Collected', money(s.collected)], ['Left early', money(s.forfeited)],
+      ['Staked', money(s.staked)], ['Paid back', money(s.won)]
+    ]);
     document.getElementById('pmBody').innerHTML = d.spins.map(function(x){
       var wtag = badge(x.wheel);
       var what;
@@ -3076,7 +3154,22 @@ color:var(--muted);line-height:1.5}
         '<td class=mono>' + (x.cost ? '-' + money(x.cost) : 'free') + '</td>' +
         '<td class=mono>' + paid + '</td></tr>';
     }).join('') || '<tr><td colspan=7 class=hint>No spins yet.</td></tr>';
+
+    /* ---- quests ---- */
+    boxes(document.getElementById('pmQuestSum'), [
+      ['Tier', money(q.tier) + ' \u00b7 ' + esc(q.tier_name || '')],
+      ['XP', money(q.xp)], ['Pass claims', money(q.pass_done) + ' / ' + money(q.pass_levels)],
+      ['Quests claimed', money(q.claimed)]
+    ]);
+    document.getElementById('pmRooms').innerHTML = (q.rooms || []).map(function(r){
+      return '<div class=pm-room><span class=rn>' + esc(r.name) + '</span>' +
+        '<span><b>' + money(r.points) + '</b><i>points</i></span>' +
+        '<span><b>' + money(r.count) + '</b><i>' + r.unit_plural + '</i></span>' +
+        '<span><b>' + money(r.claimed) + '</b><i>claimed</i></span></div>';
+    }).join('') || '<div class=hint>No rooms.</div>';
+
     pm.classList.add('on');
+    tab(which || 'overall');
   }
   document.getElementById('pmClose').addEventListener('click', function(){ pm.classList.remove('on'); });
   pm.addEventListener('click', function(e){ if (e.target === pm) pm.classList.remove('on'); });
@@ -3085,6 +3178,7 @@ color:var(--muted);line-height:1.5}
 })();
 </script>
 """
+
 
 # What only the admin page does with that modal: a row opens it, the two tables keep their
 # sort, and the online dots are refreshed in place. Kept apart so the player page cannot
@@ -3162,7 +3256,7 @@ QUEST_ROOMS = [
      "match": ("rapid league",),
      "blurb": "The numbered league editions, one hall at a time."},
     {"key": "bundes", "name": "Bundesliga Bastion", "unit": "battle", "pace": 12,
-     "match": ("bundesliga",),
+     "match": ("bundesliga", "lichess liga"),
      "blurb": "League fixtures, one match day at a time."},
     {"key": "lmao", "name": "LMAO Pavilion", "unit": "day", "pace": 12,
      "match": ("lmao",),
@@ -3211,6 +3305,33 @@ ARCH = [
     {"key": "fib", "pay": 2.2, "xp": 600, "kind": "fib", "name": "The ladder",
      "line": "a run of %s %s that climbs 1, 1, 2, 3, 5, 8, 13…"},
 ]
+# The two league rooms ask different questions, because a league hands out places rather than
+# points: whether the team went up, whether it won the night outright, whether you were the best
+# of the team, and whether you were the best of the whole arena on a night the team went down.
+# The place thresholds are counts of battles, so they do not depend on the room's pace.
+PROMO = [1, 1, 1, 2, 2, 3, 3]
+CROWN = [1, 2, 2, 3, 4, 6, 8]
+TOP = [2, 3, 5, 7, 10, 14, 18]
+CARRY = [1, 1, 1, 2, 2, 3, 3]
+
+LEAGUE_ARCH = [
+    {"key": "promo", "pay": 1.3, "xp": 250, "kind": "promo", "name": "Up",
+     "line": "be promoted %s editions in a row",
+     "line_one": "be promoted in one edition"},
+    {"key": "crown", "pay": 1.2, "xp": 200, "kind": "crown", "name": "The crown",
+     "line": "win the night outright %s times",
+     "line_one": "win the night outright once"},
+    {"key": "top", "pay": 1.0, "xp": 180, "kind": "top", "name": "Top of the team",
+     "line": "finish top of the team %s times",
+     "line_one": "finish top of the team once"},
+    {"key": "carry", "pay": 1.5, "xp": 300, "kind": "carry", "name": "Carried down",
+     "line": "be first in the whole arena %s times on a battle we went down",
+     "line_one": "be first in the whole arena once, on a battle we went down"},
+]
+ARCHS_FOR = {room: ARCH for room in QUEST_ROOM_KEYS}
+ARCHS_FOR["rl"] = LEAGUE_ARCH + ARCH[:2]
+ARCHS_FOR["bundes"] = LEAGUE_ARCH + ARCH[:2]
+
 MEGA = {"pay": 8.0, "xp": 2000}
 MEGA_LINE = "score %s points here, on %s %s, with %s %s in a row"
 
@@ -3234,36 +3355,39 @@ QUEST_NAMES = {
                  "The Storm Chamber", "The Tower in Full", "The Tower Above the Sky"],
     },
     "rl": {
+        "promo": ["A Step Up", "Up the Marble Stair", "Two Floors Higher", "The Atrium Rises",
+                  "The Long Ascent", "The Unbroken Climb", "The Atrium Above the Atrium"],
+        "crown": ["First Win", "The Hall Cheers", "A Winning Edition", "The Atrium's Night",
+                  "The Laurel on the Marble", "A Season of Laurels", "The Atrium Undisputed"],
+        "top": ["Best of the Team", "Leading the Line", "The First Name Read Out",
+                "The Atrium's Champion", "Always at the Top", "The Marble Champion",
+                "The Name on the Dome"],
+        "carry": ["A Lone Light", "Down, But First", "The Hall Remembers", "The Night We Fell",
+                  "The Last Banner", "A Fall and a Crown", "The Voice in the Empty Hall"],
         "peak": ["League Debut", "Hall Night", "The Marble Round", "A Famous Evening",
                  "The Atrium Roars", "A Night in the Annals", "The Atrium Immortal"],
         "total": ["First Points", "Season's Ledger", "The Edition Tally", "Chandelier Numbers",
                   "The Hall's Memory", "The Long Season", "Every Edition Ever"],
-        "count": ["New Arrival", "A Regular Seat", "A Familiar Face", "The Atrium Habit",
-                  "Always in the Hall", "The Constant Guest", "The Atrium's Own"],
-        "streak": ["Two Editions", "Staying On", "Unbroken Term", "The Long Session",
-                   "Edition After Edition", "The Endless Term", "The Term That Never Ends"],
-        "row": ["Two Good Nights", "Held the Pace", "The Standing Order", "The Season's Rhythm",
-                "A Fixed Star", "The Constant Column", "The Pillar of the Hall"],
-        "fib": ["Small Stairs", "The Climb Begins", "Steps of Marble", "The Grand Staircase",
-                "Climbing the Atrium", "The High Gallery", "The Staircase to the Dome"],
         "mega": ["The Atrium Stone", "Hall Foundations", "The League Monument",
                  "The Great Atrium", "The Atrium Remembered", "The Atrium in Glory",
                  "The Atrium Eternal"],
     },
     "bundes": {
+        "promo": ["Off the Wall", "Over the Rampart", "The Gate Opens", "Out of the Bastion",
+                  "The Bastion Moves Up", "The March Upward", "The Bastion on the Hill"],
+        "crown": ["The Gate Holds", "A Fixture Won", "The Bastion's Day", "The Standard Raised",
+                  "The Siege Lifted", "A Season Defended", "The Bastion Unbeaten"],
+        "top": ["First on the Rampart", "First Over the Wall", "The Watch Commander",
+                "The Bastion's First Blade", "The Bulwark's Best", "The Name in the Stone",
+                "The Bastion's Champion"],
+        "carry": ["The Last Blade", "Held Alone", "Down, Still First",
+                  "The Wall Breaks, You Do Not", "The Lone Standard", "A Fall and a Name",
+                  "The Bastion's Own Legend"],
         "peak": ["First Fixture", "Match Day Fire", "The Wall Holds", "A Bastion Night",
                  "The Ramparts Shake", "A Siege Survived", "The Bastion Unbroken"],
         "total": ["Points on the Wall", "The Fixture Ledger", "Season's Store",
                   "The Armoury Fills", "The Long Campaign", "The Whole Season",
                   "Every Fixture Ever"],
-        "count": ["Report for Duty", "Back on Duty", "The Roster", "Standing Guard",
-                  "Always on the Wall", "The Watch Grows Thick", "The Ever-Present Guard"],
-        "streak": ["Two Duties", "Held the Line", "Unbroken Watch", "The Long Siege",
-                   "No Night Off", "The Standing Wall", "The Wall That Cannot Fall"],
-        "row": ["Two Clean Days", "The Post Holds", "Steady Watch", "The Fixture Rhythm",
-                "The Drumbeat", "The Bastion's Pulse", "The Law of the Wall"],
-        "fib": ["First Steps Up", "Stair Tower", "Climbing the Keep", "The Keep Stair",
-                "High Ramparts", "The Tower Climb", "The Spiral to the Sky"],
         "mega": ["The Bastion's First Stone", "Gate Foundations", "The Bastion Rises",
                  "The Great Bastion", "The Bastion's Name", "The Bastion in Legend",
                  "The Bastion of Ages"],
@@ -3404,6 +3528,89 @@ def quest_room_of(name) -> str:
     return ""
 
 
+# The leagues say who goes up in the description of every battle, one link per band of teams:
+#
+#   Rapid League 2:  [Team 1-3 up to League 1]  [Team 8 down to League 3A]
+#   Rapid League 3A: [Team 1 up to League 2]    [Team 2&5 to League 3A]  ...
+#   Bundesliga 2:    [Team 1-3 up to 1. BL]     [Team 10 down to Liga 3C]
+#
+# So the second league sends three teams up and the third sends only the winner, which is the
+# asymmetry worth knowing before writing a quest about it. Reading it from the card means the
+# site is right even in a season where the organisers change their mind.
+_RULE_RE = re.compile(r"\[Team\s+([0-9][0-9&,\-]*)\s+(?:(up|down)\s+)?to\s+([^\]]+)\]")
+_DIVISION_RE = re.compile(r"(?:rapid league|lic|bundesliga|liga)\D{0,4}(\d{1,2})", re.I)
+
+
+def _first_int(text) -> int:
+    hit = re.search(r"(\d+)", str(text or ""))
+    return int(hit.group(1)) if hit else 0
+
+
+def league_division(name) -> int:
+    """Which division a league battle is in. 1 is the top. 0 means it is not a league battle."""
+    low = str(name or "").lower()
+    if "rapid league" not in low and "bundesliga" not in low and "liga" not in low:
+        return 0
+    hit = re.search(r"(?:rapid league|bundesliga|liga)\s*(\d{1,2})", low)
+    return int(hit.group(1)) if hit else 1          # plain "Lichess Bundesliga" is the top flight
+
+
+def _expand_ranks(text) -> set:
+    """"1-3" is three places, "2&5" is two, "8" is one."""
+    out = set()
+    for part in re.split(r"[&,]", str(text or "")):
+        part = part.strip()
+        if "-" in part:
+            a, _, b = part.partition("-")
+            if a.strip().isdigit() and b.strip().isdigit():
+                out |= set(range(int(a), int(b) + 1))
+        elif part.isdigit():
+            out.add(int(part))
+    return out
+
+
+def league_places(description, division=1) -> tuple:
+    """(the ranks that go up, the ranks that go down), from the battle's own description."""
+    up, down = set(), set()
+    for ranks, arrow, dest in _RULE_RE.findall(str(description or "")):
+        want = _expand_ranks(ranks)
+        if not want:
+            continue
+        if arrow == "up":
+            up |= want
+        elif arrow == "down":
+            down |= want
+        else:                                        # a plain "to": the number decides
+            there = _first_int(dest)
+            if there and division and there < division:
+                up |= want
+            elif there and division and there > division:
+                down |= want
+    return up, down
+
+
+# What a battle from before the descriptions were read is judged by. One place up in the
+# top two flights, one in every flight below them.
+def league_places_guess(division) -> tuple:
+    if division <= 1:
+        return set(), {8, 9, 10}
+    if division == 2:
+        return {1, 2, 3}, {8, 9, 10}
+    return {1}, {8, 9, 10}
+
+
+def league_move(description, division, rank) -> int:
+    """1 if our team went up that night, -1 if it went down, 0 if it stayed."""
+    up, down = league_places(description, division)
+    if not up and not down:
+        up, down = league_places_guess(division)
+    if rank in up:
+        return 1
+    if rank in down:
+        return -1
+    return 0
+
+
 def _qscale(points, pace) -> int:
     value = points * pace
     if value >= 1000:
@@ -3437,6 +3644,8 @@ def _qeffort(spec) -> int:
         return int(spec["need"] * spec["k"])
     if kind == "fib":
         return int(sum(spec["steps"]))
+    if kind in LEAGUE_KINDS:
+        return int(spec["need"] * session)
     return int(spec["need_total"] * 2)
 
 
@@ -3448,7 +3657,7 @@ def quest_specs(room_key, tier) -> list:
     t = tier - 1
     mine = QUEST_NAMES[room_key]
     out = []
-    for arch in ARCH:
+    for arch in ARCHS_FOR[room_key]:
         spec = {"key": "%s.t%d.%s" % (room_key, tier, arch["key"]), "room": room_key,
                 "tier": tier, "arch": arch["key"],
                 "name": mine[arch["key"]][t],
@@ -3467,6 +3676,11 @@ def quest_specs(room_key, tier) -> list:
         elif arch["key"] == "streak":
             spec["need"] = (STREAK_DAY if daily else STREAK_BATTLE)[t]
             spec["line"] = arch["line"] % (spec["need"], "days" if daily else "battles")
+        elif arch["key"] in ("promo", "crown", "top", "carry"):
+            spec["need"] = {"promo": PROMO, "crown": CROWN, "top": TOP,
+                            "carry": CARRY}[arch["key"]][t]
+            spec["line"] = (arch["line_one"] if spec["need"] == 1
+                            else arch["line"] % spec["need"])
         elif arch["key"] == "row":
             spec["need"] = ROW_N[t]
             spec["k"] = _qscale(ROW_K[t], pace)
@@ -3478,9 +3692,9 @@ def quest_specs(room_key, tier) -> list:
             spec["need"] = length
             spec["steps"] = [max(1, int(round(FIB[i] * step))) for i in range(length)]
             spec["line"] = arch["line"] % (length, "days" if daily else "battles")
-        if tier >= 3 and arch["key"] in ("fib", "row"):
+        if tier >= 3 and arch["key"] in ("fib", "row", "promo", "crown"):
             spec["items"] = dict(ARCH_ITEMS[tier])
-        elif tier >= 5 and arch["key"] in ("peak", "total"):
+        elif tier >= 5 and arch["key"] in ("peak", "total", "carry"):
             spec["items"] = dict(ARCH_ITEMS_BIG[tier])
         spec["effort"] = _qeffort(spec)
         out.append(spec)
@@ -3569,17 +3783,61 @@ def quest_climb(events, steps, gap=1) -> int:
     return best
 
 
-def quest_stats(rows, room_key) -> dict:
+def league_rows(db, user_id, room) -> list:
+    """One row per league battle: where the team finished, whether it moved, and where we were."""
+    rows = db.execute(
+        select(QuestScore.at, QuestScore.points, QuestScore.place, QuestScore.arena,
+               QuestBattle.rank, QuestBattle.moved, QuestBattle.division)
+        .join(QuestBattle, QuestBattle.id == QuestScore.battle_id)
+        .where(QuestScore.user_id == user_id, QuestScore.room == room)
+        .order_by(QuestScore.at)).all()
+    out = []
+    for when, points, place, arena, rank, moved, division in rows:
+        if when is None:
+            continue
+        out.append({"at": _aware(when), "points": int(points or 0),
+                    "place": int(place or 0), "arena": int(arena or 0),
+                    "rank": int(rank or 0), "moved": int(moved or 0),
+                    "division": int(division or 0)})
+    return out
+
+
+def league_run(battles) -> int:
+    """The longest stretch of editions where the team went up, one after another."""
+    best = cur = 0
+    for b in battles:
+        cur = cur + 1 if b["moved"] > 0 else 0
+        best = max(best, cur)
+    return best
+
+
+def quest_stats(rows, room_key, league=None) -> dict:
     """Everything one room's quests can ask about, from a player's rows."""
     room = QUEST_ROOM[room_key]
     gap = 1 if room["unit"] == "day" else 8
     events = quest_events(rows, room["unit"])
-    return {"points": sum(int(p or 0) for _, p in rows),
-            "best": max([int(p or 0) for _, p in rows] or [0]),
-            "battles": len(rows),
-            "count": sum(1 for _, p in events if p > 0),
-            "longest": quest_have(events, 1, gap),
-            "events": events, "gap": gap}
+    out = {"points": sum(int(p or 0) for _, p in rows),
+           "best": max([int(p or 0) for _, p in rows] or [0]),
+           "battles": len(rows),
+           "count": sum(1 for _, p in events if p > 0),
+           "longest": quest_have(events, 1, gap),
+           "events": events, "gap": gap}
+    if league is not None:
+        out["promo"] = league_run(league)
+        out["crown"] = sum(1 for b in league if b["rank"] == 1)
+        out["top"] = sum(1 for b in league if b["place"] == 1)
+        out["carry"] = sum(1 for b in league if b["arena"] == 1 and b["moved"] < 0)
+        out["up"] = sum(1 for b in league if b["moved"] > 0)
+        out["down"] = sum(1 for b in league if b["moved"] < 0)
+        out["divisions"] = sorted({b["division"] for b in league if b["division"]})
+    return out
+
+
+def room_stats(db, user_id, room_key) -> dict:
+    """The one call the pages make: the plain rows, plus the league places where they exist."""
+    rows = quest_rows(db, user_id, room_key)
+    league = league_rows(db, user_id, room_key) if room_key in LEAGUE_ROOMS else None
+    return quest_stats(rows, room_key, league)
 
 
 def quest_run(stats, k) -> int:
@@ -3598,6 +3856,10 @@ def quest_ladder(stats, steps) -> int:
     return cache[key]
 
 
+LEAGUE_ROOMS = ("rl", "bundes")
+LEAGUE_KINDS = ("promo", "crown", "top", "carry")
+
+
 def mega_met(stats, spec) -> bool:
     return (stats["points"] >= spec["need_total"]
             and stats["count"] >= spec["need_count"]
@@ -3607,6 +3869,8 @@ def mega_met(stats, spec) -> bool:
 def quest_done(stats, spec) -> bool:
     if spec["kind"] == "mega":
         return mega_met(stats, spec)
+    if spec["kind"] in LEAGUE_KINDS:
+        return int(stats.get(spec["kind"], 0)) >= int(spec["need"])
     if spec["kind"] == "peak":
         return stats["best"] >= spec["need"]
     if spec["kind"] == "total":
@@ -3618,6 +3882,11 @@ def quest_done(stats, spec) -> bool:
     if spec["kind"] == "row":
         return quest_run(stats, spec["k"]) >= spec["need"]
     return quest_ladder(stats, spec["steps"]) >= spec["need"]
+
+
+def _pct(have, need) -> int:
+    need = int(need or 0)
+    return 100 if need <= 0 else int(min(100, 100.0 * int(have or 0) / need))
 
 
 def quest_progress(stats, spec) -> dict:
@@ -3633,6 +3902,27 @@ def quest_progress(stats, spec) -> dict:
         return {"have": pct, "need": 100, "pct": pct, "note": note,
                 "done": mega_met(stats, spec)}
     kind = spec["kind"]
+    if kind == "promo":
+        return {"have": int(stats.get("promo", 0)), "need": int(spec["need"]),
+                "pct": _pct(stats.get("promo", 0), spec["need"]),
+                "note": "longest run of promotions so far: %s" % int(stats.get("promo", 0)),
+                "done": int(stats.get("promo", 0)) >= int(spec["need"])}
+    if kind == "crown":
+        return {"have": int(stats.get("crown", 0)), "need": int(spec["need"]),
+                "pct": _pct(stats.get("crown", 0), spec["need"]),
+                "note": "battles we won outright: %s" % int(stats.get("crown", 0)),
+                "done": int(stats.get("crown", 0)) >= int(spec["need"])}
+    if kind == "top":
+        return {"have": int(stats.get("top", 0)), "need": int(spec["need"]),
+                "pct": _pct(stats.get("top", 0), spec["need"]),
+                "note": "times you finished top of the team: %s" % int(stats.get("top", 0)),
+                "done": int(stats.get("top", 0)) >= int(spec["need"])}
+    if kind == "carry":
+        return {"have": int(stats.get("carry", 0)), "need": int(spec["need"]),
+                "pct": _pct(stats.get("carry", 0), spec["need"]),
+                "note": "first in the arena on a night we went down: %s"
+                        % int(stats.get("carry", 0)),
+                "done": int(stats.get("carry", 0)) >= int(spec["need"])}
     if kind == "peak":
         have, note = stats["best"], "your best battle so far"
     elif kind == "total":
@@ -3668,29 +3958,77 @@ def pass_need(level) -> int:
     return _round_to(x, 25 if x < 500 else (50 if x < 2000 else 100))
 
 
-# What a level pays at tier 1, and how the tier lifts it. The ladder is the shape of the quest
-# purses, so the whole pass is worth roughly what a tier's quests are worth: about 50K at tier
-# 1 and about four million at tier 7, where a single monument is 288K.
-PASS_TIER_MULT = [1, 2, 4, 9, 18, 40, 80]
+# What the whole pass is worth at each tier. The rule the palace states is that a member's
+# pass is worth about what that member has earned in total: the bottom of tier 2 sits near
+# 125K in the bank, an Elder near two million, an Immortal Disciple around eight, and a
+# Heavenly Guardian at seventy (P5). Nothing else about the pass changes with the tier: the
+# same levels, the same XP, the same number of prizes.
+PASS_TIER_TOTAL = [50_000, 200_000, 600_000, 1_200_000, 2_000_000, 8_000_000, 70_000_000]
+PASS_TIER_MULT = [1, 2, 4, 9, 18, 40, 80]          # kept for the old admin cards
+
+
+def _pass_shape(level) -> float:
+    """The curve inside one pass: the first levels are pocket money, the last are months."""
+    return 30.0 + 1.2 * (level - 1) ** 1.5
+
+
+_PASS_SHAPE = [_pass_shape(i) for i in range(1, PASS_LEVELS + 1)]
+_PASS_SHAPE_SUM = sum(_PASS_SHAPE)
+
+
+def _pass_step(total) -> int:
+    return 10 if total < 200_000 else (100 if total < 2_000_000
+                                       else (1_000 if total < 20_000_000 else 10_000))
+
+
+def _pass_ladder() -> dict:
+    """The BITS each level pays at each tier, rounded, with the rounding pushed into the top
+    level so a whole pass adds up to exactly the tier's figure."""
+    out = {}
+    for tier in range(1, 8):
+        total = PASS_TIER_TOTAL[tier - 1]
+        step = _pass_step(total)
+        rows = [_round_to(total * share / _PASS_SHAPE_SUM, step) for share in _PASS_SHAPE]
+        rows[-1] += total - sum(rows)
+        out[tier] = rows
+    return out
+
+
+PASS_BITS = _pass_ladder()
 
 
 def pass_bits(level, tier=1) -> int:
-    base = (30 + 1.2 * (level - 1) ** 1.5) * PASS_TIER_MULT[max(1, min(7, int(tier))) - 1]
-    return _round_to(base, 10 if base < 500 else 50)
+    level = max(1, min(PASS_LEVELS, int(level)))
+    return PASS_BITS[max(1, min(7, int(tier)))][level - 1]
 
 
-# Every fourth level is a consumable; every twenty-fifth is a pack; the hundredth is the lot.
+def pass_total(tier=1) -> int:
+    return sum(PASS_BITS[max(1, min(7, int(tier)))])
+
+
+# Every fourth level hands over a whole Booster, or a fistful of fragments of the biggest one.
+# Every twenty-fifth is a pack: two or three whole Boosters and a pile of x20 fragments. The
+# hundredth is the whole shelf.
 FINAL_BUNDLE = {"bits_x2": 1, "bits_x3": 1, "bits_x5": 1, "bits_x10": 1,
                 "legacy_x2": 1, "legacy_x3": 1, "legacy_x5": 1, "legacy_x10": 1}
-PASS_PACKS = {25: {"bits_x3": 1, "frag_x5": 2},
-              50: {"bits_x5": 1, "legacy_x3": 1, "frag_x5": 2},
-              75: {"bits_x10": 1, "legacy_x5": 1, "frag_x10": 2},
-              PASS_LEVELS: FINAL_BUNDLE}
+PASS_PACKS = {25: {"bits_x2": 1, "bits_x3": 1, "frag_x20": 2},
+              50: {"bits_x5": 1, "bits_x3": 1, "legacy_x3": 1, "frag_x20": 3},
+              75: {"bits_x10": 1, "bits_x5": 1, "legacy_x5": 1, "frag_x20": 4},
+              PASS_LEVELS: dict(FINAL_BUNDLE, frag_x20=5)}
+
+# The rotation the every-fourth levels walk through: a whole Booster each time, with a stack of
+# x20 fragments thrown in often enough to be a small surprise.
+PASS_SMALL = ["bits_x2", "frag_x20", "bits_x2", "bits_x3", "legacy_x2", "frag_x20",
+              "bits_x3", "bits_x5", "legacy_x3", "frag_x20", "bits_x5", "bits_x10",
+              "legacy_x5", "frag_x20", "bits_x10", "legacy_x10"]
 
 
 def _pass_small(level) -> dict:
-    key = FRAGMENT_ORDER[(level // 4 - 1) % len(FRAGMENT_ORDER)]
-    return {key: 1 if level <= 40 else (2 if level <= 80 else 3)}
+    key = PASS_SMALL[(level // 4 - 1) % len(PASS_SMALL)]
+    qty = 1 if level <= 40 else (2 if level <= 80 else 3)
+    if key == "frag_x20":
+        qty = min(2, qty)                      # x20 fragments are worth more than a spare x2
+    return {key: qty}
 
 
 def _pass_rows() -> list:
@@ -3738,6 +4076,10 @@ class QuestBattle(Base):
     day = Column(String(10), index=True)              # YYYY-MM-DD, UTC
     players = Column(Integer, default=0)              # how many of ours were in it
     total = Column(Integer, default=0)                # what they scored between them
+    rank = Column(Integer, default=0)                 # where our team finished
+    teams = Column(Integer, default=0)                # how many teams were in the battle
+    division = Column(Integer, default=0)             # which league it is; 0 is not a league
+    moved = Column(Integer, default=0)                # 1 up, -1 down, 0 stayed
     added_by = Column(Integer, default=0)
     created_at = Column(DateTime(timezone=True), default=utcnow)
 
@@ -3752,6 +4094,8 @@ class QuestScore(Base):
     day = Column(String(10))
     at = Column(DateTime(timezone=True))
     points = Column(Integer, default=0)
+    place = Column(Integer, default=0)                # where we finished inside the team
+    arena = Column(Integer, default=0)                # 1-3 if we were on the whole arena podium
 
 
 class QuestClaim(Base):
@@ -3827,8 +4171,7 @@ def quest_board(db, user) -> dict:
     claimed = claims_of(db, user.id)
     rooms = []
     for room in QUEST_ROOMS:
-        rows = quest_rows(db, user.id, room["key"])
-        stats = quest_stats(rows, room["key"])
+        stats = room_stats(db, user.id, room["key"])
         quests = []
         for t in range(1, tier + 1):
             for spec in quest_specs(room["key"], t):
@@ -3915,7 +4258,7 @@ def quest_claim(db, user, key, now=None) -> dict:
                                                QuestClaim.key == spec["key"])).scalars().first()
     if mine:
         raise Refused("Already claimed.")
-    stats = quest_stats(quest_rows(db, user.id, spec["room"]), spec["room"])
+    stats = room_stats(db, user.id, spec["room"])
     if not quest_done(stats, spec):
         raise Refused("Not there yet.")
     got = _pay(db, user.id, spec["bits"], spec.get("items") or {}, spec["key"])
@@ -3965,7 +4308,7 @@ def lichess_json(path, timeout=25):
 
 
 def fetch_battle(tid, get=None, pause=0.0) -> dict:
-    """One battle from Lichess: its name, its clock, and every real-humans score."""
+    """One battle from Lichess: its name, its card, where our team finished, and every score."""
     get = get or lichess_json
     tid = str(tid or "").strip()
     if len(tid) != 8 or not tid.isalnum():
@@ -3984,20 +4327,33 @@ def fetch_battle(tid, get=None, pause=0.0) -> dict:
     if pause:
         time.sleep(pause)                     # Lichess asks for about a request a second
     teams = get("/tournament/%s/teams" % tid)
-    roster = []
-    for team in teams.get("teams") or []:
+    every = teams.get("teams") or []
+    ours = None
+    for team in every:
         if str(team.get("id") or "") == QUEST_TEAM:
-            for p in team.get("players") or []:
-                # Lichess nests the account: {"user": {"name": ..., "id": ...}, "score": n}
-                who = p.get("user") or {}
-                roster.append((str(who.get("id") or who.get("name") or p.get("name") or ""),
-                               int(p.get("score") or 0)))
+            ours = team
             break
-    if not roster:
+    if ours is None or not (ours.get("players") or []):
         raise Refused("Real Humans were not in that battle.")
+    # Lichess nests the account: {"user": {"name": ..., "id": ...}, "score": n}. The list comes
+    # back in score order, so a player's place in the team is simply where they sit in it.
+    scored = []
+    for p in ours.get("players") or []:
+        who = p.get("user") or {}
+        scored.append((str(who.get("id") or who.get("name") or p.get("name") or ""),
+                       int(p.get("score") or 0)))
+    scored.sort(key=lambda pair: -pair[1])
+    podium = {name_key(p.get("name")): int(p.get("rank") or 0)
+              for p in (meta.get("podium") or [])}
+    roster = [{"id": who, "score": score, "place": i + 1, "arena": podium.get(name_key(who), 0)}
+              for i, (who, score) in enumerate(scored)]
+    rank = int(ours.get("rank") or 0)
+    division = league_division(name)
     return {"id": tid, "name": name, "at": when, "day": when.date().isoformat(),
             "room": quest_room_of(name), "roster": roster, "players": len(roster),
-            "total": sum(score for _, score in roster)}
+            "total": sum(score for _, score in scored), "rank": rank, "teams": len(every),
+            "division": division,
+            "moved": league_move(meta.get("description"), division, rank) if division else 0}
 
 
 def import_battle(db, tid, room=None, by=0, get=None, pause=0.0) -> dict:
@@ -4014,25 +4370,31 @@ def import_battle(db, tid, room=None, by=0, get=None, pause=0.0) -> dict:
     battle.room, battle.name, battle.at, battle.day = (room_key, data["name"], data["at"],
                                                        data["day"])
     battle.players, battle.total = data["players"], data["total"]
+    battle.rank, battle.teams = data["rank"], data["teams"]
+    battle.division, battle.moved = data["division"], data["moved"]
     users = {name_key(u.lichess_id): u.id for u in db.query(User).all()}
     matched, added = 0, 0
-    for name, score in data["roster"]:
-        uid = users.get(name_key(name))
+    for who in data["roster"]:
+        uid = users.get(name_key(who["id"]))
         if not uid:
             continue
         matched += 1
         row = db.execute(select(QuestScore).where(QuestScore.battle_id == data["id"],
                                                   QuestScore.user_id == uid)).scalars().first()
         if row:
-            row.points, row.room, row.day, row.at = score, room_key, data["day"], data["at"]
+            row.points, row.room, row.day, row.at = (who["score"], room_key, data["day"],
+                                                     data["at"])
+            row.place, row.arena = who["place"], who["arena"]
         else:
             db.add(QuestScore(battle_id=data["id"], user_id=uid, room=room_key,
-                              day=data["day"], at=data["at"], points=score))
+                              day=data["day"], at=data["at"], points=who["score"],
+                              place=who["place"], arena=who["arena"]))
             added += 1
     db.commit()
     return {"id": data["id"], "name": data["name"], "room": room_key, "day": data["day"],
             "players": data["players"], "total": data["total"], "matched": matched,
-            "new": added}
+            "new": added, "rank": data["rank"], "teams": data["teams"],
+            "division": data["division"], "moved": data["moved"]}
 
 
 MAX_SUBMIT = 8
@@ -4085,7 +4447,7 @@ def quest_submit(db, user, ids, room=None, key=None) -> dict:
              if room_now else 0)
     said = {"results": results, "board": board, "ready": ready}
     if spec:
-        stats = quest_stats(quest_rows(db, user.id, spec["room"]), spec["room"])
+        stats = room_stats(db, user.id, spec["room"])
         prog = quest_progress(stats, spec)
         said["quest"] = {"key": spec["key"], "pct": prog["pct"], "done": prog["done"],
                          "note": prog["note"]}
@@ -4247,9 +4609,11 @@ BITS and every point of XP is wiped the day the palace opens for real.</p></div>
 
 
 def top_bar(mark, user, pills="", links=""):
-    return ('<header class=top><div class=brand>Real Humans &middot; <b>%s</b></div>'
+    """The corner of every page. The whole of it is the way back to the realm."""
+    label = ('Real Humans &middot; <b>%s</b>' % mark) if mark else "Real Humans"
+    return ('<header class=top><a class=brand href="/" title="Back to the realm">%s</a>'
             '<div class=spacer></div><span class=pill>@%s</span>%s%s</header>'
-            % (mark, esc(user.display or user.lichess_id), pills, links))
+            % (label, esc(user.display or user.lichess_id), pills, links))
 
 
 def realm_page(user, payload, admin=False, banner="") -> str:
@@ -4319,8 +4683,7 @@ def reset_form() -> str:
 
 
 def palace_page(user, board, admin=False, banner="") -> str:
-    links = ('<a class=btn href="/">Realm</a>'
-             '<button class="btn" id=mystats type=button>My stats</button>'
+    links = ('<button class="btn" id=mystats type=button>My stats</button>'
              + ('<a class=btn href="/admin">Admin</a>' if admin else "")
              + '<a class=btn href="/logout">Log out</a>')
     pills = ('<span class="pill acc">Tier %d &middot; %s</span>'
@@ -4353,6 +4716,7 @@ def palace_page(user, board, admin=False, banner="") -> str:
             .replace("__ROOMS__", "".join(cards))
             .replace("__PASSOPEN__", ("%d open levels" % board["pass_open"])
                      if board["pass_open"] else "nothing open yet")
+            .replace("__PASSTOTAL__", fmt(pass_total(board["tier"])))
             .replace("__RESET__", (reset_form() if admin else "")))
     return page(body + STATS_MODAL + MY_STATS_JS, title="Real Humans Realm · Palace of Quests",
                 wheel=4, banner=banner)
@@ -4377,16 +4741,16 @@ __RESET__
   </div>
 </div>
 
-<div class=rooms>__ROOMS__</div>
-
 <a class=passcard href="/quests/pass">
   <div class=passart><span>XP</span><span>PASS</span></div>
-  <div class=rbody><span class=rlabel>__PASSOPEN__</span>
+  <div class=rbody><span class=rlabel>__PASSOPEN__ &middot; __PASSTOTAL__ at your tier</span>
     <h3>The golden pass</h3>
-    <p>A hundred levels, claimed by hand, fed only by quest XP. A consumable every fourth
+    <p>A hundred levels, claimed by hand, fed only by quest XP. A whole Booster every fourth
     level, a pack every twenty-fifth, and the whole shelf at the hundredth.</p>
     <span class=rgo>Climb it &rarr;</span></div>
 </a>
+
+<div class=rooms>__ROOMS__</div>
 
 <details class="card how" style="margin-top:22px"><summary>How the quests work</summary>
 <p><b>Seven rooms.</b> A battle is filed under the room its name matches: LMAO, GP Chess,
@@ -4450,7 +4814,7 @@ def _tier_rows(room) -> str:
 
 def room_page(user, board, room_key, admin=False, banner="") -> str:
     room = [r for r in board["rooms"] if r["key"] == room_key][0]
-    links = ('<a class=btn href="/quests">Palace</a><a class=btn href="/">Realm</a>'
+    links = ('<a class="btn crumb" href="/quests">Palace of Quests</a>'
              '<button class="btn" id=mystats type=button>My stats</button>'
              + ('<a class=btn href="/admin">Admin</a>' if admin else "")
              + '<a class=btn href="/logout">Log out</a>')
@@ -4478,6 +4842,7 @@ def room_page(user, board, room_key, admin=False, banner="") -> str:
             .replace("__IMG__", room_key)
             .replace("__NAME__", esc(room["name"]))
             .replace("__BLURB__", esc(room["blurb"]))
+            .replace("__RULE__", league_note(room_key))
             .replace("__POINTS__", fmt(stats["points"]))
             .replace("__COUNT__", fmt(stats["count"]))
             .replace("__PLURAL__", esc(room["unit_plural"]))
@@ -4486,11 +4851,27 @@ def room_page(user, board, room_key, admin=False, banner="") -> str:
             .replace("__BATTLES__", fmt(stats["battles"]))
             .replace("__TierOpts__", tier_opts)
             .replace("__ROWS__", _tier_rows(room))
-            .replace("__QSTATS__", quest_stats_html(board))
             .replace("__DATA__", json_for_script(data))
             .replace("__JS__", ROOM_JS))
-    return page(body + QSTATS_JS, title="Real Humans Realm · %s" % room["name"], wheel=4,
-                banner=banner)
+    return page(body + STATS_MODAL + MY_STATS_JS, title="Real Humans Realm · %s" % room["name"],
+                wheel=4, banner=banner)
+
+
+LEAGUE_NOTE = {
+    "rl": ("Places matter here. The league says who goes up in the description of every "
+           "edition: the top three of the second flight, only the winner of the third and "
+           "below, and nobody from the first. The site reads that card, so a night counts "
+           "as a promotion only when the card says it was one."),
+    "bundes": ("Places matter here. The Bundesliga says who goes up in the description of "
+               "every fixture: the top three of the 2. BL, only the winner of the Liga 3 "
+               "flights, and nobody from the 1. BL. The site reads that card rather than "
+               "assuming it, so the promotion quests follow the organisers."),
+}
+
+
+def league_note(room_key) -> str:
+    text = LEAGUE_NOTE.get(room_key)
+    return ('<p class=lrule>%s</p>' % esc(text)) if text else ""
 
 
 ROOM_PAGE = """<style>__CSS__</style>
@@ -4499,7 +4880,7 @@ __TEST__
 <div class=roomhero __ACCENT__>
   <img src="/art/room-__IMG__.webp" alt="">
   <div class=rbody><span class=rlabel>Room</span><h1>__NAME__</h1>
-    <p class=rhint>__BLURB__</p></div>
+    <p class=rhint>__BLURB__</p>__RULE__</div>
 </div>
 <div class=qstats>
   <div><span>points</span><b>__POINTS__</b></div>
@@ -4523,7 +4904,6 @@ __TEST__
 </div>
 
 <div id=qrows>__ROWS__</div>
-__QSTATS__
 
 <div class=qmask id=mask aria-hidden=true>
   <div class=qdlg role=dialog aria-modal=true id=dlg>
@@ -4776,7 +5156,7 @@ listing();
 
 # --------------------------------------------------------------------------- the pass
 def pass_page(user, board, admin=False, banner="") -> str:
-    links = ('<a class=btn href="/quests">Palace</a><a class=btn href="/">Realm</a>'
+    links = ('<a class="btn crumb" href="/quests">Palace of Quests</a>'
              '<button class="btn" id=mystats type=button>My stats</button>'
              + ('<a class=btn href="/admin">Admin</a>' if admin else "")
              + '<a class=btn href="/logout">Log out</a>')
@@ -4795,15 +5175,18 @@ def pass_page(user, board, admin=False, banner="") -> str:
             state += " pack"
         elif level % 4 == 0:
             state += " small"
-        items = "".join('<span class=pi title="%s">%s&nbsp;&times;%d</span>'
-                        % (esc(i["name"]), i["emoji"], i["qty"]) for i in row["items"])
+        items = "".join('<span class=pi><i>%s</i>&times;%d</span>' % (i["emoji"], i["qty"])
+                        for i in row["items"])
+        kind = "plain"
         tag = ""
         if level == PASS_LEVELS:
-            tag = '<span class="ptag gold">the last bundle</span>'
+            kind = "final"
+            tag = '<span class="ptag gold">the whole shelf</span>'
         elif level in PASS_PACKS:
-            tag = '<span class="ptag cyan">pack</span>'
+            kind = "pack"
+            tag = '<span class="ptag cyan">checkpoint</span>'
         elif level % 4 == 0:
-            tag = '<span class="ptag violet">consumable</span>'
+            kind = "small"
         if row["claimed"]:
             act = '<span class=pnote>taken</span>'
         elif row["open"]:
@@ -4812,25 +5195,27 @@ def pass_page(user, board, admin=False, banner="") -> str:
             act = '<span class=pnote>%s XP to go</span>' % fmt(max(0, row["at"] - board["xp"]))
         else:
             act = '<span class=pnote>%s XP</span>' % fmt(row["at"])
-        rows.append("""<div class="plevel %(state)s" data-level="%(level)d">
+        rows.append("""<div class="plevel %(state)s" data-level="%(level)d" data-kind="%(kind)s">
   <div class=pdot><span>%(level)d</span></div>
   <div class=pcard><div class=pline><b>%(bits)s BITS</b>%(items)s%(tag)s</div>
     <div class=pat>opens at %(at)s XP</div></div>
   <div class=pact>%(act)s</div>
 </div>""" % {"state": state, "level": level, "bits": fmt(row["bits"]), "items": items,
-             "tag": tag, "at": fmt(row["at"]), "act": act})
+             "kind": kind, "tag": tag, "at": fmt(row["at"]), "act": act})
     pct_from = board["level_at"] or 0
     pct_to = board["next"]["at"] if board["next"] else (board["level_at"] or 0)
     pct = (100 if not board["next"] else
            max(0, min(100, 100.0 * (board["xp"] - pct_from) / max(1, pct_to - pct_from))))
-    if board["mult_next"]:
-        mult = ('<b>Tier %d pays &times;%s.</b> One tier up pays &times;%s. The money is counted '
-                'when you claim, so if a promotion is close it is worth leaving the levels '
-                'sitting here until it lands.'
-                % (board["tier"], board["mult"], board["mult_next"]))
+    mine_total = pass_total(board["tier"])
+    if board["tier"] < 7:
+        above = pass_total(board["tier"] + 1)
+        mult = ('<b>A whole pass at tier %d is worth about %s BITS.</b> At tier %d it is about '
+                '%s. The money is counted when you claim, so if a promotion is within reach it '
+                'is worth leaving these levels sitting here until it lands.'
+                % (board["tier"], fmt(mine_total), board["tier"] + 1, fmt(above)))
     else:
-        mult = ('<b>Tier %d pays &times;%s</b>, the top of the ladder, so nothing is waiting above '
-                'this.' % (board["tier"], board["mult"]))
+        mult = ('<b>A whole pass at tier 7 is worth about %s BITS</b>, the top of the ladder, so '
+                'nothing is waiting above this one.' % fmt(mine_total))
     body = (PASS_PAGE
             .replace("__CSS__", PALACE_CSS)
             .replace("__TOP__", top_bar("XP Pass", user, "", links))
@@ -4847,11 +5232,11 @@ def pass_page(user, board, admin=False, banner="") -> str:
             .replace("__PCT__", "%.1f" % pct)
             .replace("__OPENNUM__", str(board["pass_open"]))
             .replace("__ROWS__", "".join(rows))
-            .replace("__QSTATS__", quest_stats_html(board))
             .replace("__DATA__", json_for_script({"pass": board["pass"], "xp": board["xp"],
                                                   "level": board["level"]}))
             .replace("__JS__", PASS_JS))
-    return page(body + QSTATS_JS, title="Real Humans Realm · XP Pass", wheel=4, banner=banner)
+    return page(body + STATS_MODAL + MY_STATS_JS, title="Real Humans Realm · XP Pass", wheel=4,
+                banner=banner)
 
 
 PASS_PAGE = """<style>__CSS__</style>
@@ -4861,8 +5246,9 @@ __TEST__
   <div class=lab>XP pass</div>
   <h1>The golden pass</h1>
   <p class="rhint centre">__LEVELS__ levels, fed only by quest XP, claimed by hand, and nothing
-  expires. Every fourth level is a consumable, every twenty-fifth is a pack, and the hundredth is
-  the whole shelf at once. The levels past the end are already being written.</p>
+  expires. Every fourth level hands over a whole Booster, every twenty-fifth is a checkpoint pack,
+  and the hundredth is the whole shelf at once. Hover any level to see exactly what it holds. The
+  levels past the end are already being written.</p>
   <div class=passsum>
     <div><b id=pLevel>__LEVEL__</b><span>level</span></div>
     <div><b id=pXp>__XP__</b><span>XP of __TOTAL__</span></div>
@@ -4876,9 +5262,9 @@ __TEST__
 <div class=pass id=passList>__ROWS__</div>
 <div class=passend>More levels are being cut. When they are ready they will stand here, under
   the last bundle.</div>
-__QSTATS__
 <footer>Real Humans &middot; XP Pass &middot; __TOTAL__ XP from level 1 to __LEVELS__</footer>
 <div class=qtoast off id=qtoast></div>
+<div class=ptip id=ptip aria-hidden=true></div>
 <script>var PASS = __DATA__;</script>
 <script>__JS__</script>
 """
@@ -4887,6 +5273,11 @@ __QSTATS__
 PASS_JS = r"""
 function money(n){ return Number(n || 0).toLocaleString(); }
 function $(id){ return document.getElementById(id); }
+function esc(v){
+  return String(v == null ? '' : v).replace(/[&<>"]/g, function(c){
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];
+  });
+}
 
 function toast(text, bad){
   var t = $('qtoast'); t.textContent = text;
@@ -4939,50 +5330,53 @@ function wire(){
     b.onclick = function(){ claim({level: Number(b.getAttribute('data-level'))}); };
   });
 }
+
+/* ---- hovering a level says exactly what is in it ------------------------------------ */
+var TIP = $('ptip'), TIPROW = null;
+function rowOf(level){
+  for (var i = 0; i < PASS.pass.length; i++) if (PASS.pass[i].level === level) return PASS.pass[i];
+  return null;
+}
+function tipHTML(r){
+  var h = '<span class=tl>Level ' + r.level + ' of ' + PASS.pass.length + '</span>' +
+          '<span class=tv>' + money(r.bits) + ' BITS</span>';
+  var items = r.items || [], frags = false;
+  items.forEach(function(i){
+    if (String(i.key || '').indexOf('frag_') === 0) frags = true;
+    h += '<div class=ti><span>' + i.emoji + ' ' + esc(i.name) + '</span>' +
+         '<span>&times;' + i.qty + '</span></div>';
+  });
+  if (!items.length) h += '<div class=ti><span>nothing but BITS</span><span></span></div>';
+  if (r.claimed) h += '<div class="st no">already taken</div>';
+  else if (r.open) h += '<div class="st ok">open now \u2014 ready to claim</div>';
+  else h += '<div class="st no">locked \u00b7 opens at ' + money(r.at) + ' XP \u00b7 ' +
+            money(Math.max(0, r.at - PASS.xp)) + ' to go</div>';
+  if (frags) h += '<div class="st violet">three fragments of the same kind make the Booster</div>';
+  return h;
+}
+function placeTip(ev){
+  var pad = 14, w = TIP.offsetWidth, h = TIP.offsetHeight;
+  var x = ev.clientX + pad, y = ev.clientY + pad;
+  if (x + w > window.innerWidth - 10) x = ev.clientX - w - pad;
+  if (y + h > window.innerHeight - 10) y = ev.clientY - h - pad;
+  TIP.style.left = Math.max(8, x) + 'px';
+  TIP.style.top = Math.max(8, y) + 'px';
+}
+document.querySelectorAll('.plevel').forEach(function(node){
+  node.addEventListener('mouseenter', function(){
+    var r = rowOf(Number(node.getAttribute('data-level')));
+    if (!r) return;
+    TIPROW = r;
+    TIP.innerHTML = tipHTML(r);
+    TIP.className = 'ptip on';
+  });
+  node.addEventListener('mousemove', placeTip);
+  node.addEventListener('mouseleave', function(){ TIPROW = null; TIP.className = 'ptip'; });
+});
 $('pOpen').onclick = function(){
   if (Number($('pOpen').textContent) > 0) claim({all: true});
 };
 wire();
-"""
-
-
-# --------------------------------------------------------------------------- quest stats
-def quest_stats_html(board) -> str:
-    """The card the palace's My stats button opens. Everything in it is already on the page."""
-    st = board.get("stats") or {}
-    frags = "".join('<span class=rrow><b>%s</b><span>%s</span></span>'
-                    % (fmt(q), esc(item_name(k)))
-                    for k, q in sorted((st.get("fragments") or {}).items()))
-    owed = "".join('<span class=rrow><b>%s</b><span>%s</span></span>'
-                   % (fmt(q), esc(item_name(k)))
-                   for k, q in sorted((st.get("owed") or {}).items()))
-    return ("""<div class=qstatcard id=qstatcard hidden>
-  <div class=lab>Your palace</div>
-  <div class=qsgrid>
-    <div><b>%s</b><span>quests claimed</span></div>
-    <div><b>%s</b><span>XP</span></div>
-    <div><b>%s / %s</b><span>pass claims</span></div>
-    <div><b>%s</b><span>BITS from quests</span></div>
-  </div>
-  <div class=qsrow><div class=lab>Fragments</div><div class=qslist>%s</div></div>
-  <div class=qsrow><div class=lab>Owed to you</div><div class=qslist>%s</div></div>
-  <button class="btn qd-x" type=button id=qstatsX>Close</button>
-</div>""" % (fmt(st.get("done") or 0), fmt(st.get("xp") or 0), fmt(st.get("pass_done") or 0),
-             fmt(PASS_LEVELS), fmt(st.get("bits") or 0),
-             frags or '<span class=hint>none yet</span>',
-             owed or '<span class=hint>nothing outstanding</span>'))
-
-
-QSTATS_JS = """
-<script>
-(function(){
-  var card = document.getElementById('qstatcard'), b = document.getElementById('mystats');
-  if (!card || !b) return;
-  b.addEventListener('click', function(){ card.hidden = !card.hidden; });
-  var x = document.getElementById('qstatsX');
-  if (x) x.addEventListener('click', function(){ card.hidden = true; });
-})();
-</script>
 """
 
 
@@ -5064,6 +5458,7 @@ body[data-w="4"]{--acc:#e6b768;--acc2:#8a5f22;--glow:rgba(230,183,104,.4);
   box-shadow:0 10px 30px -14px #f7d97a}
 .passart span{font-size:.95rem}
 
+.btn.crumb{border-color:rgba(230,183,104,.45);color:var(--acc)}
 .resetform{margin:0}
 .resetform button{border-color:rgba(248,113,113,.45);color:#fca5a5;padding:7px 12px;
   font-size:.82rem}
@@ -5075,6 +5470,8 @@ body[data-w="4"]{--acc:#e6b768;--acc2:#8a5f22;--glow:rgba(230,183,104,.4);
 .roomhero .rbody{padding:16px 20px 18px}
 .roomhero h1{font-family:Georgia,serif;font-weight:400;font-size:clamp(1.7rem,3.4vw,2.4rem);
   margin:4px 0 8px;color:var(--acc)}
+.lrule{margin:10px 0 0;padding:10px 12px;border-left:2px solid var(--acc);
+  background:rgba(230,183,104,.05);color:var(--muted);font-size:.85rem;border-radius:0 8px 8px 0}
 
 .qstats{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:8px;
   margin:0 0 18px}
@@ -5172,20 +5569,6 @@ textarea{width:100%;font:inherit;font-size:.9rem;background:#0b0a07;color:var(--
   color:var(--ink);font-size:.9rem;box-shadow:0 12px 40px -12px var(--glow)}
 .qtoast.off{display:none}
 
-/* ---- your palace, the card behind My stats ------------------------------------- */
-.qstatcard{position:fixed;right:16px;top:74px;z-index:85;width:min(380px,92vw);
-  background:#141109;border:1px solid var(--acc);border-radius:16px;padding:16px 18px;
-  box-shadow:0 30px 70px -30px #000}
-.qsgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0 14px}
-.qsgrid div{border:1px solid var(--line);border-radius:10px;padding:8px 10px}
-.qsgrid b{display:block;font-variant-numeric:tabular-nums;font-size:1.05rem}
-.qsgrid span{color:var(--muted);font-size:.64rem;letter-spacing:.1em;text-transform:uppercase}
-.qsrow{margin:0 0 12px}
-.qslist{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
-.rrow{display:inline-flex;gap:6px;align-items:baseline;border:1px solid var(--line);
-  border-radius:8px;padding:3px 8px;font-size:.8rem}
-.rrow b{font-variant-numeric:tabular-nums;color:var(--acc)}
-
 /* ---- the golden pass ----------------------------------------------------------- */
 .passhead{text-align:center;margin:0 0 16px}
 .passhead h1{font-family:Georgia,serif;font-weight:400;font-size:clamp(1.9rem,4vw,2.8rem);
@@ -5208,10 +5591,10 @@ textarea{width:100%;font:inherit;font-size:.9rem;background:#0b0a07;color:var(--
 .passmult b{color:#f7dc8a}
 
 .pass{position:relative;max-width:680px;margin:0 auto 10px;padding:0}
-.pass:before{content:'';position:absolute;left:28px;top:6px;bottom:6px;width:6px;
+.pass:before{content:'';position:absolute;left:34px;top:6px;bottom:6px;width:6px;
   border-radius:4px;background:linear-gradient(180deg,#6b4e10,#f7dc8a 8%,#c9a43c 55%,
   #f7e8b6 92%,#6b4e10);box-shadow:0 0 20px rgba(247,220,138,.28)}
-.plevel{position:relative;display:grid;grid-template-columns:62px minmax(0,1fr) 132px;
+.plevel{position:relative;display:grid;grid-template-columns:74px minmax(0,1fr) 132px;
   gap:14px;align-items:center;margin:0 0 10px}
 .pdot{width:32px;height:32px;border-radius:50%;display:flex;align-items:center;
   justify-content:center;justify-self:center;font-size:.76rem;font-weight:700;
@@ -5222,7 +5605,9 @@ textarea{width:100%;font:inherit;font-size:.9rem;background:#0b0a07;color:var(--
 .pline{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap}
 .pline b{font-variant-numeric:tabular-nums;color:#f7dc8a}
 .pat{color:var(--muted);font-size:.72rem;margin-top:2px;font-variant-numeric:tabular-nums}
-.pi{font-size:.82rem;margin-left:4px}
+.pi{display:inline-flex;gap:3px;align-items:baseline;font-size:.74rem;color:#cbbf9a;
+  margin-left:6px;padding:1px 6px;border-radius:99px;border:1px solid rgba(255,255,255,.09)}
+.pi i{font-style:normal;font-size:.86rem}
 .ptag{font-size:.58rem;letter-spacing:.1em;text-transform:uppercase;border-radius:5px;
   padding:1px 6px;border:1px solid currentColor;margin-left:6px}
 .ptag.violet{color:#c3a9f7}
@@ -5232,13 +5617,43 @@ textarea{width:100%;font:inherit;font-size:.9rem;background:#0b0a07;color:var(--
 .pact .btn,.pact button{padding:6px 12px;font-size:.8rem;white-space:nowrap}
 .pnote{color:var(--muted);font-size:.76rem;font-variant-numeric:tabular-nums}
 
-/* milestones: a fragment every fourth level, a pack every twenty-fifth */
-.plevel.small .pdot{border-color:#c3a9f7;color:#e4d6ff;background:#171226}
-.plevel.pack .pdot{width:40px;height:40px;border-color:#67e8f9;color:#c8f7ff;
-  background:#08222a;box-shadow:0 0 16px rgba(103,232,249,.45)}
-.plevel.final .pdot{width:48px;height:48px;border-color:#f7dc8a;color:#2a1e06;
-  background:linear-gradient(160deg,#f7e8b6,#c9a43c 60%,#8a6620);
-  box-shadow:0 0 26px rgba(247,220,138,.6)}
+/* milestones: a whole Booster every fourth level, a checkpoint every twenty-fifth */
+.plevel.small .pdot{width:44px;height:44px;border-color:#c3a9f7;color:#f0e6ff;background:#171226;
+  box-shadow:0 0 14px rgba(195,169,247,.4)}
+.plevel.small .pdot span{font-size:1rem}
+.plevel.pack{margin-top:20px}
+.plevel.pack .pdot{width:56px;height:56px;border-width:3px;border-color:#67e8f9;color:#eafeff;
+  background:radial-gradient(circle at 50% 32%,#14616f,#08222a 72%);
+  box-shadow:0 0 26px rgba(103,232,249,.6),inset 0 0 14px rgba(103,232,249,.35)}
+.plevel.pack .pdot span{font-size:1.16rem}
+.plevel.pack .pcard{border-color:rgba(103,232,249,.55);
+  background:linear-gradient(180deg,rgba(103,232,249,.13),rgba(8,34,42,.6))}
+.plevel.pack .pline b{color:#a8f0ff}
+.plevel.final{margin-top:22px}
+.plevel.final .pdot{width:66px;height:66px;border-color:#ffe9a8;color:#2a1e06;
+  background:linear-gradient(160deg,#fff6d2,#f7dc8a 45%,#a8801f 92%);
+  box-shadow:0 0 34px rgba(247,220,138,.75)}
+.plevel.final .pdot span{font-size:1.24rem}
+.plevel.final .pcard{border-color:rgba(247,220,138,.8);
+  background:linear-gradient(180deg,rgba(247,220,138,.17),rgba(60,42,10,.55));
+  box-shadow:0 18px 44px -32px #f7dc8a}
+
+/* the level under the mouse */
+.ptip{position:fixed;left:0;top:0;z-index:120;width:max-content;max-width:330px;
+  padding:10px 12px;border-radius:12px;border:1px solid var(--acc);background:#0d0b07;
+  color:var(--ink);font-size:.82rem;box-shadow:0 18px 44px -18px #000;pointer-events:none;
+  opacity:0;transform:translateY(4px);transition:opacity .12s ease,transform .12s ease}
+.ptip.on{opacity:1;transform:none}
+.ptip .tl{display:block;font-size:.64rem;letter-spacing:.13em;text-transform:uppercase;
+  color:var(--muted);margin-bottom:3px}
+.ptip .tv{display:block;font-family:Georgia,serif;font-size:1.05rem;color:#f7dc8a}
+.ptip .ti{display:flex;gap:14px;justify-content:space-between;padding:3px 0;
+  border-bottom:1px solid rgba(255,255,255,.07)}
+.ptip .ti:last-of-type{border-bottom:0}
+.ptip .st{margin-top:7px;font-size:.77rem;line-height:1.35}
+.ptip .ok{color:#9ae6b4}
+.ptip .no{color:#fca5a5}
+.ptip .violet{color:#c3a9f7}
 
 /* claimed and future */
 .plevel.taken{opacity:.45}
@@ -5721,6 +6136,30 @@ def admin_live(request: Request, db=Depends(get_db)):
     return {"now": now.isoformat(), "active_seconds": ACTIVE_SECONDS, "players": out}
 
 
+def quest_card(db, user) -> dict:
+    """The quests half of the same card: the tier, the pass, and the seven rooms."""
+    tier = quest_tier_of(db, user)
+    claimed = claims_of(db, user.id)
+    rooms = []
+    for room in QUEST_ROOMS:
+        stats = room_stats(db, user.id, room["key"])
+        mine = [k for k in claimed if k.startswith(room["key"] + ".")]
+        rooms.append({"key": room["key"], "name": room["name"],
+                      "unit": room["unit"],
+                      "unit_plural": "days" if room["unit"] == "day" else "battles",
+                      "points": stats["points"], "count": stats["count"],
+                      "best": stats["best"], "battles": stats["battles"],
+                      "claimed": len(mine)})
+    xp = xp_total(db, user.id)
+    bits = int(db.execute(select(func.coalesce(func.sum(QuestClaim.bits), 0))
+                          .where(QuestClaim.user_id == user.id)).scalar() or 0)
+    return {"tier": tier, "tier_name": QUEST_TIER_NAME[tier],
+            "tier_long": QUEST_TIERS[tier - 1]["long"],
+            "xp": xp, "level": pass_level(xp), "claimed": len(claimed),
+            "pass_done": len(pass_taken(db, user.id)), "pass_levels": PASS_LEVELS,
+            "bits": bits, "rooms": rooms}
+
+
 def player_stats(db, user) -> dict:
     """One player's card: every spin, what was won and what is still owed, the fragments, the
     three bars. The admin opens it for any player, a player opens it for themselves, and both
@@ -5776,8 +6215,7 @@ def player_stats(db, user) -> dict:
                       for k in FRAGMENT_ORDER if frags.get(k, 0)],
         "owed": pack(owed),
         "ever": pack(ever),
-        "quests": {"xp": xp_total(db, uid), "level": pass_level(xp_total(db, uid)),
-                   "claimed": len(claims_of(db, uid))},
+        "quests": quest_card(db, user),
         "summary": {"spins": int(total or 0), "collected": int(collected or 0),
                     "staked": int(staked or 0), "won": int(won or 0),
                     "forfeited": int(forfeited or 0), "best": int(best or 0)},
