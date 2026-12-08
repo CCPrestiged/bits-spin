@@ -1665,9 +1665,11 @@ def json_for_script(value) -> str:
 
 
 def page(body, title="Real Humans Realm", wheel=1, banner=""):
+    for name, url in ART_URLS.items():
+        body = body.replace("/art/%s.webp" % name, url)
+        body = body.replace("__CUT_%s__" % name, art_local(name))
     if ART_BASE:
-        body = body.replace('"/art/', '"%s/art/' % ART_BASE).replace("url(/art/",
-                                                                    "url(%s/art/" % ART_BASE)
+        body = body.replace("/art/", "%s/art/" % ART_BASE)
     return ("<!doctype html><html lang=en><head><meta charset=utf-8>"
             "<meta name=viewport content='width=device-width,initial-scale=1'>"
             "<title>%s</title><style>%s</style></head><body data-w=\"%d\">"
@@ -2630,8 +2632,9 @@ def item_name(key):
 
 
 def item_emoji(key):
-    if key in FRAG_NAMES:
-        return "\U0001F9E9"                     # a jigsaw piece, for a fragment
+    """One emoji per thing, everywhere: a fragment wears the mark of the booster it builds."""
+    if key in FRAGMENTS:
+        return (ITEMS.get(FRAGMENTS[key]) or {}).get("emoji", "")
     return (ITEMS.get(key) or {}).get("emoji", "")
 
 
@@ -2994,8 +2997,22 @@ color:var(--muted);line-height:1.5}
 .pm-wheels div{border:1px solid var(--line);border-radius:12px;padding:8px 12px;font-size:.84rem}
 .pm-wheels b{color:var(--acc)}
 .pm-wheels .off{opacity:.55}
+.pm-fold{margin:14px 0 0;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.pm-fold>summary{cursor:pointer;padding:10px 14px;font-size:.72rem;letter-spacing:.14em;
+  text-transform:uppercase;color:var(--muted);list-style:none;background:rgba(255,255,255,.02)}
+.pm-fold>summary::-webkit-details-marker{display:none}
+.pm-fold>summary:hover{color:var(--ink)}
+.pm-fold[open]>summary{border-bottom:1px solid var(--line);color:var(--acc)}
+.pm-fold>summary:before{content:'\25B8';display:inline-block;width:14px;color:var(--acc)}
+.pm-fold[open]>summary:before{content:'\25BE'}
+.pm-foldbody{padding:10px 14px 12px}
+.pm-line{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:baseline;
+  padding:6px 0;border-bottom:1px solid rgba(255,255,255,.05);font-size:.88rem}
+.pm-line:last-child{border-bottom:0}
+.pm-line b{font-variant-numeric:tabular-nums}
+.pm-line i{font-style:normal;color:var(--muted);font-size:.74rem}
 .pm-rooms{margin-top:6px;border-top:1px solid var(--line)}
-.pm-room{display:grid;grid-template-columns:minmax(0,1fr) repeat(3,auto);gap:10px;
+.pm-room{display:grid;grid-template-columns:minmax(0,1fr) repeat(4,auto);gap:10px;
   align-items:baseline;padding:8px 0;border-bottom:1px solid rgba(255,255,255,.06);
   font-size:.87rem}
 .pm-room .rn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -3050,8 +3067,26 @@ color:var(--muted);line-height:1.5}
 
     <section class=pane data-pane=quests>
       <div class=pm-sum id=pmQuestSum></div>
-      <div class="lab pm-sec">The seven rooms</div>
-      <div class=pm-rooms id=pmRooms></div>
+
+      <details class=pm-fold open>
+        <summary>Where the BITS came from</summary>
+        <div class=pm-foldbody id=pmSources></div>
+      </details>
+
+      <details class=pm-fold>
+        <summary>Boosters, fragments and tokens</summary>
+        <div class=pm-foldbody id=pmAssets></div>
+      </details>
+
+      <details class=pm-fold open>
+        <summary>The seven rooms</summary>
+        <div class=pm-rooms id=pmRooms></div>
+      </details>
+
+      <details class=pm-fold>
+        <summary>The pass, level by level</summary>
+        <div class=pm-foldbody id=pmPass></div>
+      </details>
     </section>
   </div>
 </div>
@@ -3077,6 +3112,14 @@ color:var(--muted);line-height:1.5}
   function boxes(box, pairs){
     box.innerHTML = pairs.map(function(p){
       return '<div><span>' + p[0] + '</span><b>' + p[1] + '</b></div>';
+    }).join('');
+  }
+  function lines(box, rows, empty){
+    if (!rows || !rows.length) { box.innerHTML = '<div class=hint>' + (empty || 'Nothing yet.') +
+      '</div>'; return; }
+    box.innerHTML = rows.map(function(r){
+      return '<div class=pm-line><span>' + r[0] + (r[2] ? ' ' + r[2] : '') + '</span>' +
+        '<b>' + r[1] + '</b></div>';
     }).join('');
   }
   function tab(name){
@@ -3160,18 +3203,52 @@ color:var(--muted);line-height:1.5}
         '<td class=mono>' + paid + '</td></tr>';
     }).join('') || '<tr><td colspan=7 class=hint>No spins yet.</td></tr>';
 
-    /* ---- quests ---- */
+    /* ---- quests: what was earned, from where, and what is in hand ---- */
     boxes(document.getElementById('pmQuestSum'), [
       ['Tier', money(q.tier) + ' \u00b7 ' + esc(q.tier_name || '')],
-      ['XP', money(q.xp)], ['Pass claims', money(q.pass_done) + ' / ' + money(q.pass_levels)],
-      ['Quests claimed', money(q.claimed)]
+      ['XP', money(q.xp) + ' / ' + money(q.pass_total)],
+      ['Pass level', money(q.level) + ' / ' + money(q.pass_levels)],
+      ['Quests claimed', money(q.claimed)],
+      ['BITS from quests', money(q.bits_quests)],
+      ['BITS from the pass', money(q.bits_pass)],
+      ['Ready to claim', money(q.open)],
+      ['Fragments', money(q.frag_qty)]
     ]);
+    lines(document.getElementById('pmSources'), [
+      ['Quests handed in', money(q.bits_quests) + ' BITS', money(q.claimed) + ' claimed'],
+      ['XP Pass', money(q.bits_pass) + ' BITS', money(q.pass_done) + ' of ' +
+        money(q.pass_levels) + ' levels'],
+      ['Everything', money(q.bits_all) + ' BITS', 'at your tier today']
+    ]);
+    var assets = (q.assets || []).map(function(a){
+      return ['<span class=mono>' + a.emoji + '</span> ' + esc(a.name), money(a.qty) + ' in hand',
+              ''];
+    }).concat((q.fragments || []).map(function(f){
+      var pips = '';
+      for (var i = 0; i < 3; i++) pips += '<i class="' + (i < f.parts ? 'on' : '') + '"></i>';
+      return ['<span class=mono>' + f.emoji + '</span> ' + esc(f.name),
+              money(f.qty) + ' \u00b7 ' + money(f.boosters) + ' Booster' +
+              (f.boosters === 1 ? '' : 's'),
+              '<span class=pips>' + pips + '</span>'];
+    }));
+    lines(document.getElementById('pmAssets'), assets,
+          'Nothing in hand yet. Three fragments of a kind make a Booster.');
     document.getElementById('pmRooms').innerHTML = (q.rooms || []).map(function(r){
       return '<div class=pm-room><span class=rn>' + esc(r.name) + '</span>' +
         '<span><b>' + money(r.points) + '</b><i>points</i></span>' +
         '<span><b>' + money(r.count) + '</b><i>' + r.unit_plural + '</i></span>' +
-        '<span><b>' + money(r.claimed) + '</b><i>claimed</i></span></div>';
+        '<span><b>' + money(r.claimed) + ' / ' + money(r.available) + '</b><i>claimed</i></span>' +
+        '<span><b>' + money(r.open) + '</b><i>ready</i></span></div>';
     }).join('') || '<div class=hint>No rooms.</div>';
+    var nx = q.next || {};
+    lines(document.getElementById('pmPass'), [
+      ['Levels taken', money(q.pass_done) + ' / ' + money(q.pass_levels),
+       money(q.bits_pass) + ' BITS so far'],
+      ['Next level', money(nx.level) + ' \u00b7 ' + money(nx.xp) + ' XP',
+       nx.open ? 'open now' : money(Math.max(0, nx.xp - q.xp)) + ' XP to go'],
+      ['It pays', money(nx.bits) + ' BITS at tier ' + money(q.tier),
+       (nx.items || []).map(function(i){ return i.emoji + ' ' + esc(i.name); }).join(' \u00b7 ')]
+    ]);
 
     pm.classList.add('on');
     tab(which || 'overall');
@@ -3300,43 +3377,75 @@ ARCH = [
     {"key": "peak", "pay": 1.0, "xp": 120, "kind": "peak", "name": "Biggest night",
      "line": "score %s points in one battle"},
     {"key": "total", "pay": 1.0, "xp": 150, "kind": "total", "name": "The long haul",
-     "line": "score %s points in this room, all of it counting"},
+     "line": "score %s points here, all of it counting"},
     {"key": "count", "pay": 1.0, "xp": 180, "kind": "count", "name": "Showing up",
      "line": "score points on %s %s"},
     {"key": "streak", "pay": 1.3, "xp": 250, "kind": "streak", "name": "Unbroken",
      "line": "%s %s in a row with points"},
     {"key": "row", "pay": 1.4, "xp": 300, "kind": "row", "name": "Back to back",
      "line": "%s %s in a row with at least %s points"},
-    {"key": "fib", "pay": 2.5, "xp": 600, "kind": "fib", "name": "The ladder",
-     "line": "a run of %s %s that climbs 1, 1, 2, 3, 5, 8, 13…"},
+    {"key": "seq", "pay": 2.5, "xp": 600, "kind": "seq", "name": "The climb",
+     "line": "score %s points on %s %s in a row"},
 ]
-# The two league rooms ask different questions, because a league hands out places rather than
-# points: whether the team went up, whether it won the night outright, whether you were the best
-# of the team, and whether you were the best of the whole arena on a night the team went down.
-# The place thresholds are counts of battles, so they do not depend on the room's pace.
-PROMO = [1, 1, 1, 2, 2, 3, 3]
-CROWN = [1, 2, 2, 3, 4, 6, 8]
-TOP = [2, 3, 5, 7, 10, 14, 18]
-CARRY = [1, 1, 1, 2, 2, 3, 3]
 
-LEAGUE_ARCH = [
-    {"key": "promo", "pay": 1.3, "xp": 250, "kind": "promo", "name": "Up",
-     "line": "be promoted %s editions in a row",
-     "line_one": "be promoted in one edition"},
-    {"key": "crown", "pay": 1.2, "xp": 200, "kind": "crown", "name": "The crown",
-     "line": "win the night outright %s times",
-     "line_one": "win the night outright once"},
-    {"key": "top", "pay": 1.0, "xp": 180, "kind": "top", "name": "Top of the team",
-     "line": "finish top of the team %s times",
-     "line_one": "finish top of the team once"},
-    {"key": "carry", "pay": 1.5, "xp": 300, "kind": "carry", "name": "Carried down",
-     "line": "be first in the whole arena %s times on a battle we went down",
-     "line_one": "be first in the whole arena once, on a battle we went down"},
-]
+# A league hands out places rather than points, so its six are its own. The first four are the
+# same at every tier; the sixth is the tier's special (see LEAGUE_SPECIAL below).
+L_TOP = {"key": "top", "pay": 1.1, "xp": 180, "kind": "top", "name": "First of the team",
+         "line": "#1 player in the team battle %s times",
+         "line_one": "#1 player in the team battle once"}
+L_COUNT = {"key": "count", "pay": 1.0, "xp": 200, "kind": "count", "name": "Turning out",
+           "line": "score points in %s %s"}
+L_ROW = {"key": "row", "pay": 1.4, "xp": 260, "kind": "row", "name": "Every edition",
+         "line": "%s %s in a row with at least %s points"}
+L_PROMO = {"key": "promo", "pay": 1.5, "xp": 320, "kind": "promo", "name": "Up",
+           "line": "be promoted %s editions in a row",
+           "line_one": "be promoted in one edition"}
+L_CARRY = {"key": "carry", "pay": 1.6, "xp": 320, "kind": "carry", "name": "Carried down",
+           "line": "be #1 in the whole arena %s times on a night the team went down",
+           "line_one": "be #1 in the whole arena once, on a night the team went down"}
+L_PODIUM = {"key": "podium", "pay": 1.7, "xp": 320, "kind": "podium", "name": "The stage",
+            "line": "finish in the top three of the arena %s times"}
+
+# The sixth slot, tier by tier. Promotion is a thing a lower-tier player can do: 1, 2, 3, 4 in a
+# row, and no further, because once the team is up among the elite nobody rises four times
+# running. The middle tiers take the one hard night that carries a losing team. The top tier
+# asks for the arena podium instead, which is the thing a Guardian can still chase.
+LEAGUE_SPECIAL = {1: L_PROMO, 2: L_PROMO, 3: L_PROMO, 4: L_PROMO,
+                  5: L_CARRY, 6: L_CARRY, 7: L_PODIUM}
+# The place thresholds are counts of battles, so they do not lean on the room's pace.
+PROMO = [1, 2, 3, 4, 0, 0, 0]        # only the four tiers where rising twice is possible
+TOP = [1, 2, 3, 4, 5, 6, 8]          # #1 player in the team battle
+CARRY = [0, 0, 0, 0, 1, 2, 0]        # the middle tiers only, as asked
+PODIUM = [0, 0, 0, 0, 0, 0, 3]       # top three of the whole arena
 ARCHS_FOR = {room: ARCH for room in QUEST_ROOM_KEYS}
-ARCHS_FOR["rl"] = LEAGUE_ARCH + ARCH[:2]
-ARCHS_FOR["bundes"] = LEAGUE_ARCH + ARCH[:2]
+ARCHS_FOR["rl"] = "league"
+ARCHS_FOR["bundes"] = "league"
 
+# A run whose scores climb a sequence everyone has heard of. Each room climbs its own, and each
+# tier starts further along it, so no two tiers ever ask for the same list and the top of the
+# room stays within what the room actually produces.
+SEQUENCES = {
+    "prime": {"name": "the prime numbers", "wiki": "Prime_number",
+              "steps": [2, 3, 5, 7, 11, 13, 17, 19, 23]},
+    "tri": {"name": "the triangle numbers", "wiki": "Triangular_number",
+            "steps": [1, 3, 6, 10, 15, 21, 28, 36, 45]},
+    "square": {"name": "the square numbers", "wiki": "Square_number",
+               "steps": [1, 4, 9, 16, 25, 36, 49]},
+    "fib": {"name": "the Fibonacci numbers", "wiki": "Fibonacci_sequence",
+            "steps": [1, 2, 3, 5, 8, 13, 21, 34, 55]},
+    # obscure enough to want the link: the lucky numbers are the ones left after sieving the
+    # naturals the way the primes are sieved out of them
+    "lucky": {"name": "the lucky numbers", "wiki": "Lucky_number",
+              "steps": [1, 3, 7, 9, 13, 15, 21, 25, 31]},
+}
+# room -> (sequence, where each tier starts in it, how many steps that tier climbs)
+ROOM_SEQ = {
+    "ultra": ("prime", [0, 0, 1, 1, 2, 2, 3], [3, 4, 4, 5, 5, 6, 6]),
+    "lmao": ("tri", [1, 1, 2, 2, 3, 2, 3], [3, 4, 4, 5, 5, 6, 6]),
+    "gp": ("square", [0, 0, 0, 1, 1, 2, 0], [2, 3, 4, 4, 5, 5, 7]),
+    "rapid8": ("fib", [0, 0, 1, 1, 2, 1, 2], [3, 4, 4, 5, 5, 6, 6]),
+    "frcc": ("lucky", [0, 0, 1, 1, 2, 2, 3], [2, 3, 3, 4, 4, 5, 5]),
+}
 MEGA = {"pay": 8.0, "xp": 2000}
 MEGA_LINE = "score %s points here, on %s %s, with %s %s in a row"
 
@@ -3354,7 +3463,7 @@ QUEST_NAMES = {
                    "Sparks Without Pause", "The Relentless Clock", "The Clock That Never Sleeps"],
         "row": ["Fast Twice", "Speed Held", "The Pace Line", "Quick and Steady",
                 "The Tower's Tempo", "Thunder on Schedule", "The Law of the Tower"],
-        "fib": ["First Rungs", "Climbing Fast", "The Steep Steps", "Stairs of Sparks",
+        "seq": ["First Rungs", "Climbing Fast", "The Steep Steps", "Stairs of Sparks",
                 "The Ascent", "The Lightning Stair", "The Tower Stairway"],
         "mega": ["Tower Stones", "The Tower's Foot", "Halfway Up", "The Storm Gallery",
                  "The Storm Chamber", "The Tower in Full", "The Tower Above the Sky"],
@@ -3362,8 +3471,6 @@ QUEST_NAMES = {
     "rl": {
         "promo": ["A Step Up", "Up the Marble Stair", "Two Floors Higher", "The Atrium Rises",
                   "The Long Ascent", "The Unbroken Climb", "The Atrium Above the Atrium"],
-        "crown": ["First Win", "The Hall Cheers", "A Winning Edition", "The Atrium's Night",
-                  "The Laurel on the Marble", "A Season of Laurels", "The Atrium Undisputed"],
         "top": ["Best of the Team", "Leading the Line", "The First Name Read Out",
                 "The Atrium's Champion", "Always at the Top", "The Marble Champion",
                 "The Name on the Dome"],
@@ -3376,12 +3483,13 @@ QUEST_NAMES = {
         "mega": ["The Atrium Stone", "Hall Foundations", "The League Monument",
                  "The Great Atrium", "The Atrium Remembered", "The Atrium in Glory",
                  "The Atrium Eternal"],
+        "count": ["Turning Out", "At the Table", "The Regular", "Marble Habit", "Every Edition", "The Long Ledger", "The Atrium Diary"],
+        "row": ["Two Good Halls", "Held Across Halls", "The Marble Streak", "Three in the Hall", "The Unbroken Season", "Hall After Hall", "The Atrium Run"],
+        "podium": ["On the Steps", "The Low Step", "Third of the Hall", "The Marble Podium", "The Second Step", "The Top Step", "The Atrium Stage"],
     },
     "bundes": {
         "promo": ["Off the Wall", "Over the Rampart", "The Gate Opens", "Out of the Bastion",
                   "The Bastion Moves Up", "The March Upward", "The Bastion on the Hill"],
-        "crown": ["The Gate Holds", "A Fixture Won", "The Bastion's Day", "The Standard Raised",
-                  "The Siege Lifted", "A Season Defended", "The Bastion Unbeaten"],
         "top": ["First on the Rampart", "First Over the Wall", "The Watch Commander",
                 "The Bastion's First Blade", "The Bulwark's Best", "The Name in the Stone",
                 "The Bastion's Champion"],
@@ -3396,6 +3504,9 @@ QUEST_NAMES = {
         "mega": ["The Bastion's First Stone", "Gate Foundations", "The Bastion Rises",
                  "The Great Bastion", "The Bastion's Name", "The Bastion in Legend",
                  "The Bastion of Ages"],
+        "count": ["On the Wall", "Watch Duty", "The Garrison", "Every Fixture", "Watching Every Stone", "Stone After Stone", "The Bastion Ledger"],
+        "row": ["Two Watches", "The Wall Holds Twice", "The Fixture Streak", "Three on the Wall", "The Unbroken Watch", "Wall After Wall", "The Bastion Run"],
+        "podium": ["The Outer Gate", "The Stone Step", "Third of the Field", "The Bastion Podium", "The Second Gate", "The High Gate", "The Bastion Stage"],
     },
     "lmao": {
         "peak": ["Warm-up Laugh", "First Big Laugh", "The Room Laughs", "A Night of Laughter",
@@ -3408,7 +3519,7 @@ QUEST_NAMES = {
                    "Laugh Without Pause", "The Long Vigil", "The Eternal Evening"],
         "row": ["Steady Laughs", "Back-to-Back Nights", "The Rhythm", "Nightly Quota",
                 "The Standing Ovation", "The Roaring Week", "The Pavilion's Law"],
-        "fib": ["The Small Climb", "Laughing Ladder", "The Giggling Steps", "Stairs of Mirth",
+        "seq": ["The Small Climb", "Laughing Ladder", "The Giggling Steps", "Stairs of Mirth",
                 "The Climbing Joke", "The Grand Ascent", "The Stairway of Bells"],
         "mega": ["The Pavilion Monument", "Monument of Nights", "The Lantern Monument",
                  "The Great Pavilion", "The Pavilion Eternal", "The Laughing Colossus",
@@ -3426,7 +3537,7 @@ QUEST_NAMES = {
                    "No Gate Missed", "The Endless Road", "The Road Without End"],
         "row": ["Two Good Gates", "Steady Passage", "The Even Road", "The Grand Rhythm",
                 "The Caravan's Pace", "The Grand Procession", "The Law of the Road"],
-        "fib": ["First Steps In", "Climbing the Gate", "Steps of Stone", "The Grand Stair",
+        "seq": ["First Steps In", "Climbing the Gate", "Steps of Stone", "The Grand Stair",
                 "Up the Arch", "The High Arch", "The Stairway of Gates"],
         "mega": ["Gate Post", "The Threshold", "The Grand Gate", "The Gates Remember",
                  "The Gates of Legend", "The Gates in Glory", "The Gates of Eternity"],
@@ -3442,7 +3553,7 @@ QUEST_NAMES = {
                    "No Evening Lost", "The Endless Season", "The Season Without End"],
         "row": ["Two Steady Nights", "The Pace Kept", "The Slow Rhythm", "The Long Beat",
                 "The Realm's Pulse", "The Deep Drum", "The Law of the Realm"],
-        "fib": ["Small Steps", "The Slow Climb", "Steps of Root", "The Long Stair",
+        "seq": ["Small Steps", "The Slow Climb", "Steps of Root", "The Long Stair",
                 "Climbing Slowly", "The Deep Ascent", "The Stairway of the Realm"],
         "mega": ["A Realm Seed", "The First Field", "The Realm Grows", "The Great Realm",
                  "The Realm Enduring", "The Realm in Legend", "The Realm Everlasting"],
@@ -3459,7 +3570,7 @@ QUEST_NAMES = {
                    "No Night Cold", "The Fire That Never Dies", "The Eternal Hearth"],
         "row": ["Two Warm Nights", "Steady Fire", "The Club Rhythm", "The Forge Beat",
                 "The Anvil's Pulse", "The Hammering", "The Law of the Fortress"],
-        "fib": ["First Climb", "Up the Wall", "The Keep Steps", "The Keep Stairs",
+        "seq": ["First Climb", "Up the Wall", "The Keep Steps", "The Keep Stairs",
                 "The High Wall", "The Tower Top", "The Stairway of Fire"],
         "mega": ["The Hearth Stone", "The Gatepost", "The Fortress Rises", "The Great Fortress",
                  "The Fortress Remembered", "The Fortress in Legend", "The Fortress of Ages"],
@@ -3492,16 +3603,14 @@ TOTAL = [8, 14, 22, 34, 50, 72, 100]
 COUNT_DAY = [3, 5, 8, 12, 17, 24, 32]
 COUNT_BATTLE = [2, 3, 5, 7, 10, 14, 18]
 STREAK_DAY = [2, 3, 4, 5, 7, 9, 11]
-STREAK_BATTLE = [2, 2, 3, 3, 4, 5, 6]
+STREAK_BATTLE = [2, 3, 4, 5, 6, 7, 9]
 ROW_N = [2, 3, 3, 4, 4, 5, 5]
 ROW_K = [0.35, 0.45, 0.6, 0.75, 0.95, 1.2, 1.5]
-FIB_LEN_DAY = [4, 5, 6, 7, 8, 9, 10]
-FIB_LEN_BATTLE = [3, 4, 4, 5, 6, 7, 8]
 MEGA_TOTAL = [16, 36, 65, 105, 160, 240, 340]
 MEGA_COUNT_DAY = [8, 13, 20, 29, 41, 56, 74]
 MEGA_COUNT_BATTLE = [4, 7, 10, 15, 21, 29, 38]
 MEGA_STREAK_DAY = [3, 4, 5, 6, 8, 10, 12]
-MEGA_STREAK_BATTLE = [2, 2, 3, 3, 4, 5, 6]
+MEGA_STREAK_BATTLE = [2, 3, 4, 5, 6, 7, 8]
 
 # One purse per tier, times how big the quest is. This is the wheel's scale: a Wheel I spin
 # costs 300 and pays 50-1000, a Wheel III spin costs 30,000. A tier 1 quest is about one Wheel I
@@ -3510,7 +3619,6 @@ TIER_BITS = [300, 800, 2000, 6000, 20000, 70000, 250000]
 # The monument is priced on its own: it is the top of a room at a tier, and the numbers above
 # would leave the hardest quest in the palace paying less than the tier's pass is worth.
 MEGA_BITS = [2500, 6000, 15000, 45000, 200000, 700000, 2500000]
-FIB = [1, 1, 2, 3, 5, 8, 13, 21, 34, 55]
 ARCH_ITEMS = {3: {"frag_x2": 1}, 4: {"frag_x2": 2}, 5: {"frag_x3": 2},
               6: {"frag_x5": 2}, 7: {"frag_x5": 3}}
 # The biggest shapes and the monuments hand over something at every tier from three up. Only
@@ -3672,9 +3780,9 @@ def _qeffort(spec) -> int:
         return int(spec["need"] * session)
     if kind == "row":
         return int(spec["need"] * spec["k"])
-    if kind == "fib":
+    if kind == "seq":
         return int(sum(spec["steps"]))
-    if kind in LEAGUE_KINDS:
+    if kind in ("promo", "top", "carry", "podium"):
         return int(spec["need"] * session)
     return int(spec["need_total"] * 2)
 
@@ -3687,7 +3795,11 @@ def quest_specs(room_key, tier) -> list:
     t = tier - 1
     mine = QUEST_NAMES[room_key]
     six = []
-    for arch in ARCHS_FOR[room_key]:
+    if ARCHS_FOR[room_key] == "league":
+        shapes = [ARCH[0], ARCH[1], L_TOP, L_COUNT, L_ROW, LEAGUE_SPECIAL[tier]]
+    else:
+        shapes = ARCHS_FOR[room_key]
+    for arch in shapes:
         spec = {"key": "%s.t%d.%s" % (room_key, tier, arch["key"]), "room": room_key,
                 "tier": tier, "arch": arch["key"],
                 "name": mine[arch["key"]][t],
@@ -3706,10 +3818,10 @@ def quest_specs(room_key, tier) -> list:
         elif arch["key"] == "streak":
             spec["need"] = (STREAK_DAY if daily else STREAK_BATTLE)[t]
             spec["line"] = arch["line"] % (spec["need"], "days" if daily else "battles")
-        elif arch["key"] in ("promo", "crown", "top", "carry"):
-            spec["need"] = {"promo": PROMO, "crown": CROWN, "top": TOP,
-                            "carry": CARRY}[arch["key"]][t]
-            spec["line"] = (arch["line_one"] if spec["need"] == 1
+        elif arch["key"] in ("promo", "top", "carry", "podium"):
+            spec["need"] = {"promo": PROMO, "top": TOP, "carry": CARRY,
+                            "podium": PODIUM}[arch["key"]][t]
+            spec["line"] = (arch["line_one"] if spec["need"] == 1 and arch.get("line_one")
                             else arch["line"] % spec["need"])
         elif arch["key"] == "row":
             spec["need"] = ROW_N[t]
@@ -3717,11 +3829,15 @@ def quest_specs(room_key, tier) -> list:
             spec["line"] = arch["line"] % (spec["need"], "days" if daily else "battles",
                                            "{:,}".format(spec["k"]))
         else:
-            length = (FIB_LEN_DAY if daily else FIB_LEN_BATTLE)[t]
-            step = max(1.0, pace / 12.0)
+            kind, at, sizes = ROOM_SEQ[room_key]
+            seq = SEQUENCES[kind]
+            length = sizes[t]
             spec["need"] = length
-            spec["steps"] = [max(1, int(round(FIB[i] * step))) for i in range(length)]
-            spec["line"] = arch["line"] % (length, "days" if daily else "battles")
+            spec["steps"] = seq["steps"][at[t]:at[t] + length]
+            spec["line"] = arch["line"] % (
+                ", ".join(str(x) for x in spec["steps"]), length, "days" if daily else "battles")
+            spec["wiki"] = {"label": seq["name"],
+                            "url": "https://en.wikipedia.org/wiki/" + seq["wiki"]}
         if tier >= 3 and arch["key"] in ("fib", "row", "promo", "crown"):
             spec["items"] = dict(ARCH_ITEMS[tier])
         elif tier >= 5 and arch["key"] in ("peak", "total", "carry"):
@@ -3733,6 +3849,7 @@ def quest_specs(room_key, tier) -> list:
     # ladder and the monument last. XP already states that size - 120 for a night, 600 for a
     # climb, 2,000 for a monument - and the purse says it a second time.
     six.sort(key=lambda q: (q["xp"], q["bits"]))
+    assert len({q["xp"] for q in six}) == 6, (room_key, tier)
     for col, spec in enumerate(six):
         spec["col"] = col
     out = six
@@ -3741,7 +3858,9 @@ def quest_specs(room_key, tier) -> list:
             "kind": "mega", "xp": MEGA["xp"], "unit": unit,
             "plural": "days" if daily else "battles",
             "bits": MEGA_BITS[tier - 1],
-            "need_total": _qscale((MEGA_COUNT_BATTLE[t] * 2) if not daily
+            # a monument in a weekly room is scored on few rows, so its points are asked for
+            # three times over rather than twice: otherwise it could read like the long haul
+            "need_total": _qscale((MEGA_COUNT_BATTLE[t] * 3) if not daily
                                   else MEGA_TOTAL[t], pace),
             "need_count": (MEGA_COUNT_DAY if daily else MEGA_COUNT_BATTLE)[t],
             "need_streak": (MEGA_STREAK_DAY if daily else MEGA_STREAK_BATTLE)[t],
@@ -3752,6 +3871,12 @@ def quest_specs(room_key, tier) -> list:
     mega["effort"] = _qeffort(mega)
     out.append(mega)
     return out
+
+
+def spec_wiki(key):
+    """The little Wikipedia link under a sequence quest's line, if it has one."""
+    spec = quest_spec(key) or {}
+    return spec.get("wiki")
 
 
 def quest_spec(key):
@@ -3863,9 +3988,9 @@ def quest_stats(rows, room_key, league=None) -> dict:
            "events": events, "gap": gap}
     if league is not None:
         out["promo"] = league_run(league)
-        out["crown"] = sum(1 for b in league if b["rank"] == 1)
         out["top"] = sum(1 for b in league if b["place"] == 1)
         out["carry"] = sum(1 for b in league if b["arena"] == 1 and b["moved"] < 0)
+        out["podium"] = sum(1 for b in league if 1 <= b["arena"] <= 3)
         out["up"] = sum(1 for b in league if b["moved"] > 0)
         out["down"] = sum(1 for b in league if b["moved"] < 0)
         out["divisions"] = sorted({b["division"] for b in league if b["division"]})
@@ -3896,7 +4021,7 @@ def quest_ladder(stats, steps) -> int:
 
 
 LEAGUE_ROOMS = ("rl", "bundes")
-LEAGUE_KINDS = ("promo", "crown", "top", "carry")
+LEAGUE_KINDS = ("promo", "top", "carry", "podium")
 
 
 def mega_met(stats, spec) -> bool:
@@ -3946,16 +4071,16 @@ def quest_progress(stats, spec) -> dict:
                 "pct": _pct(stats.get("promo", 0), spec["need"]),
                 "note": "longest run of promotions so far: %s" % int(stats.get("promo", 0)),
                 "done": int(stats.get("promo", 0)) >= int(spec["need"])}
-    if kind == "crown":
-        return {"have": int(stats.get("crown", 0)), "need": int(spec["need"]),
-                "pct": _pct(stats.get("crown", 0), spec["need"]),
-                "note": "battles we won outright: %s" % int(stats.get("crown", 0)),
-                "done": int(stats.get("crown", 0)) >= int(spec["need"])}
     if kind == "top":
         return {"have": int(stats.get("top", 0)), "need": int(spec["need"]),
                 "pct": _pct(stats.get("top", 0), spec["need"]),
-                "note": "times you finished top of the team: %s" % int(stats.get("top", 0)),
+                "note": "times you were #1 in the team: %s" % int(stats.get("top", 0)),
                 "done": int(stats.get("top", 0)) >= int(spec["need"])}
+    if kind == "podium":
+        return {"have": int(stats.get("podium", 0)), "need": int(spec["need"]),
+                "pct": _pct(stats.get("podium", 0), spec["need"]),
+                "note": "times you made the arena podium: %s" % int(stats.get("podium", 0)),
+                "done": int(stats.get("podium", 0)) >= int(spec["need"])}
     if kind == "carry":
         return {"have": int(stats.get("carry", 0)), "need": int(spec["need"]),
                 "pct": _pct(stats.get("carry", 0), spec["need"]),
@@ -4603,13 +4728,46 @@ def quest_admin_card(db) -> str:
 
 
 # ------------------------------------------------------------------------------------- artwork
-# The pictures are real files in static/art/, not base64 inside this one. The rooms come out at
-# 2400 px wide: the hero is 1200 CSS px and a laptop is usually two device pixels to one, so a
-# 1380 px file was being stretched by 1.7 and the paint read as soft. They are served from
-# /art/<name>.webp with a year of cache; set BS_ART_BASE to any prefix carrying the same file
-# names to serve them from a CDN instead.
+# Nine pictures, hosted: the seven rooms and the two doors, as they were uploaded. A room hero is
+# 1200 CSS px wide and a laptop asks for 2400 device px, so the rooms carry a second candidate -
+# our own 2400 px cut of the same painting - and the browser takes it on a dense screen. The card
+# sheet is the only picture still kept here, because it is small and nobody else has it.
 ART_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "art")
 ART_BASE = env("BS_ART_BASE", "").rstrip("/")
+ART_URLS = {
+    "room-ultra": "https://file.garden/aXyAIaNEvBOU0EBr/Ultrabullet%20Tower.png",
+    "room-rl": "https://file.garden/aXyAIaNEvBOU0EBr/Rapid%20League%20Atrium.png",
+    "room-bundes": "https://file.garden/aXyAIaNEvBOU0EBr/Bundesliga%20Bastion.png",
+    "room-lmao": "https://file.garden/aXyAIaNEvBOU0EBr/LMAO%20Pavilion.png",
+    "room-gp": "https://file.garden/aXyAIaNEvBOU0EBr/Gates%20of%20GP.png",
+    "room-rapid8": "https://file.garden/aXyAIaNEvBOU0EBr/Realm%20of%20Rapid%208%2B0.png",
+    "room-frcc": "https://file.garden/aXyAIaNEvBOU0EBr/FRC%20Fortress.png",
+    "portal-palace": "https://file.garden/aXyAIaNEvBOU0EBr/Palace%20of%20Quests.png",
+    "portal-wheel": "https://file.garden/aXyAIaNEvBOU0EBr/Mystery%20BITS%20Wheel.png",
+}
+ART_WIDE = 2400          # the width of our own cut of a room, in the sprite folder
+
+
+def art_url(name):
+    """Where that picture is: the host if it is hosted, our own folder if it is not."""
+    return ART_URLS.get(name) or ("%s/art/%s.webp" % (ART_BASE, name))
+
+
+def art_local(name):
+    return "%s/art/%s.webp" % (ART_BASE, name)
+
+
+def hero_img(key):
+    """The room's picture, with a 2400 px candidate for a screen of two device pixels to one."""
+    name = "room-" + key
+    src = art_url(name)
+    if ART_BASE or os.path.isfile(os.path.join(ART_DIR, name + ".webp")):
+        # __CUT_ is stood in for our own file after the hosted one has been swapped in, so the
+        # two candidates cannot end up being the same URL
+        return ('<img src="%s" srcset="%s 1672w, __CUT_%s__ %dw" '
+                'sizes="(min-width:1280px) 1200px, calc(100vw - 40px)" alt="" decoding=async>'
+                % (src, src, name, ART_WIDE))
+    return '<img src="%s" alt="" decoding=async>' % src
 
 
 # ===================================================================== the realm
@@ -4733,11 +4891,13 @@ def palace_page(user, board, admin=False, banner="") -> str:
         mine = sum(1 for q in room["quests"] if not q["claimed"] and q["progress"]["done"])
         cards.append("""
   <a class=roomcard href="/quests/%s" %s>
-    <img src="/art/room-%s.webp" alt="" loading=lazy>
+    %s<img src="/art/room-%s.webp" alt="" loading=lazy>
     <div class=rbody><span class=rlabel>%s points &middot; best %s</span>
       <h3>%s</h3><p>%s</p>
       <span class=rgo>%s</span></div>
-  </a>""" % (room["key"], accent_of(room["key"]), room["key"],
+  </a>""" % (room["key"], accent_of(room["key"]),
+             '<i class=rdot title="quests ready to claim"></i>' if mine else "",
+             room["key"],
              fmt(room["stats"]["points"]), fmt(room["stats"]["best"]), esc(room["name"]),
              esc(room["blurb"]),
              ("%d ready to claim" % mine) if mine else ("Enter" if room["stats"]["battles"]
@@ -4825,11 +4985,13 @@ def _quest_card(q) -> str:
     return ("""<article class="qcard%(done)s" data-key="%(key)s" data-tier="%(tier)d"
   data-col="%(col)d" data-bits="%(bits)d" data-xp="%(xp)d" data-effort="%(effort)d"
   data-pct="%(pct)d" data-done="%(isdone)d" data-claimed="%(isclaimed)d"
-  style="--col:%(col)d;--row:%(row)d"
+  style="--col:%(col)d;--row:%(row)d;--ink:%(ink)s"
   tabindex="0" role="button" aria-label="%(name)s" title="%(name)s">
   %(mini)s
+  <div class=flip><div class="face front"></div><div class="face back"></div></div>
 </article>""" % {"done": " done" if q["claimed"] else "", "key": q["key"], "tier": tier,
                  "col": int(q.get("col") or 0), "row": tier - 1, "mini": mini,
+                 "ink": TIER_STYLE[tier]["ink"],
                  "bits": q["bits"], "xp": q["xp"], "effort": q.get("effort") or 0,
                  "pct": prog["pct"], "isdone": 1 if prog["done"] else 0,
                  "isclaimed": 1 if q["claimed"] else 0, "name": esc(q["name"])})
@@ -4863,6 +5025,7 @@ def room_page(user, board, room_key, admin=False, banner="") -> str:
             "quests": [{"key": q["key"], "name": q["name"], "line": q["line"],
                         "bits": q["bits"], "xp": q["xp"], "tier": q["tier"],
                         "kind": q["kind"], "items": q["items"],
+                        "wiki": spec_wiki(q["key"]),
                         "note": q["progress"].get("note") or "",
                         "pct": q["progress"]["pct"], "have": q["progress"]["have"],
                         "need": q["progress"]["need"],
@@ -4874,7 +5037,7 @@ def room_page(user, board, room_key, admin=False, banner="") -> str:
             .replace("__ACCENT__", accent_of(room_key))
             .replace("__TOP__", top_bar("Palace of Quests", user, "", links, href="/quests"))
             .replace("__TEST__", TESTBAR)
-            .replace("__IMG__", room_key)
+            .replace("__HERO__", hero_img(room_key))
             .replace("__NAME__", esc(room["name"]))
             .replace("__BLURB__", esc(room["blurb"]))
             .replace("__RULE__", league_note(room_key))
@@ -4913,7 +5076,7 @@ ROOM_PAGE = """<style>__CSS__</style>
 __TOP__
 __TEST__
 <div class=roomhero __ACCENT__>
-  <img src="/art/room-__IMG__.webp" alt="">
+  __HERO__
   <div class=rbody><span class=rlabel>Room</span><h1>__NAME__</h1>
     <p class=rhint>__BLURB__</p>__RULE__</div>
 </div>
@@ -4948,6 +5111,7 @@ __TEST__
     <div class=qreqwrap>
       <span class=qreqcap>what it takes</span>
       <p class=qreq id=dlgLine></p>
+      <div id=dlgWiki></div>
     </div>
     <div class=qbar><i id=dlgBar></i></div>
     <div class=qnote id=dlgNote></div>
@@ -5018,10 +5182,17 @@ function listing(){
 }
 
 /* ---- the overlay -------------------------------------------------------------------- */
+var ONES = ['no', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine',
+            'Ten', 'Eleven', 'Twelve'];
+function countWord(n){ return ONES[n] || money(n); }
 function payLine(q){
-  var items = (q.items || []).map(function(i){ return i.emoji + ' ' + esc(i.name) + ' x' + i.qty; });
-  return '<b>' + money(q.bits) + ' BITS</b> <span class=hint>' + money(q.xp) + ' XP' +
-    (items.length ? ' &middot; ' + items.join(' &middot; ') : '') + '</span>';
+  var parts = ['<b>' + money(q.bits) + ' BITS</b>', '<b>' + money(q.xp) + ' XP</b>'];
+  (q.items || []).forEach(function(i){
+    parts.push('<span class=item>' + countWord(i.qty) + ' ' + i.emoji + ' ' +
+      esc(i.name) + (i.qty > 1 ? 's' : '') + '</span>');
+  });
+  return '<span class=paylab>Reward:</span>' +
+    parts.join('<span class=sep>\u00b7</span>');
 }
 
 function openQuest(key){
@@ -5033,6 +5204,10 @@ function openQuest(key){
   $('dlgChip').textContent = q.kind === 'mega' ? 'Monument' : ('Tier ' + q.tier);
   $('dlgName').textContent = q.name;
   $('dlgLine').textContent = q.line;
+  $('dlgWiki').innerHTML = q.wiki
+    ? '&mdash; <a class=qwiki href="' + esc(q.wiki.url) + '" target=_blank rel=noopener>' +
+      esc(q.wiki.label) + '</a>'
+    : '';
   $('dlgPay').innerHTML = payLine(q);
   $('dlgRes').innerHTML = '';
   $('dlgBusy').textContent = '';
@@ -5044,6 +5219,7 @@ function openQuest(key){
 
 function closeQuest(){
   OPEN = null;
+  document.querySelectorAll('.qcard.flipped').forEach(function(c){ c.classList.remove('flipped'); });
   $('mask').className = 'qmask';
   $('mask').setAttribute('aria-hidden', 'true');
 
@@ -5162,7 +5338,8 @@ function wire(){
       var key = c.getAttribute('data-key');
       var q = Q[key];
       if (q && q.claimed) return;
-      openQuest(key);
+      c.classList.add('flipped');
+      setTimeout(function(){ openQuest(key); }, 200);
     });
   });
 }
@@ -5486,8 +5663,8 @@ body[data-w="4"]{--acc:#e6b768;--acc2:#8a5f22;--glow:rgba(230,183,104,.4);
 .lobbystats span{color:var(--muted);font-size:.64rem;letter-spacing:.12em;text-transform:uppercase}
 
 .rooms{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
-.roomcard{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:18px;
-  overflow:hidden;text-decoration:none;color:var(--ink);background:#12100c;
+.roomcard{position:relative;display:flex;flex-direction:column;border:1px solid var(--line);
+  border-radius:18px;overflow:hidden;text-decoration:none;color:var(--ink);background:#12100c;
   transition:transform .2s ease,border-color .2s ease,box-shadow .2s ease}
 .roomcard:hover{transform:translateY(-3px);border-color:var(--acc);
   box-shadow:0 20px 50px -30px var(--acc)}
@@ -5497,6 +5674,14 @@ body[data-w="4"]{--acc:#e6b768;--acc2:#8a5f22;--glow:rgba(230,183,104,.4);
   margin:4px 0 6px;color:var(--acc)}
 .roomcard p,.passcard p{color:var(--muted);font-size:.86rem;margin:0 0 10px}
 .rlabel{font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+/* a room with something waiting says so from the corner */
+.rdot{position:absolute;top:11px;right:11px;width:12px;height:12px;border-radius:50%;
+  background:#ff3b30;box-shadow:0 0 0 2px rgba(10,9,7,.75);z-index:2;
+  animation:rdot 1.8s ease-out infinite}
+@keyframes rdot{0%{box-shadow:0 0 0 2px rgba(10,9,7,.75),0 0 0 0 rgba(255,59,48,.55)}
+  70%{box-shadow:0 0 0 2px rgba(10,9,7,.75),0 0 0 9px rgba(255,59,48,0)}
+  100%{box-shadow:0 0 0 2px rgba(10,9,7,.75),0 0 0 0 rgba(255,59,48,0)}}
+@media (prefers-reduced-motion: reduce){.rdot{animation:none}}
 .rgo{font-size:.84rem;color:var(--acc)}
 
 .passcard{display:flex;gap:18px;align-items:center;margin-top:18px;padding:16px;
@@ -5554,15 +5739,24 @@ body[data-w="4"]{--acc:#e6b768;--acc2:#8a5f22;--glow:rgba(230,183,104,.4);
 @media(max-width:760px){.cardgrid{grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}}
 
 /* ---- a quest card: one of the forty-nine painted frames, used exactly as it is painted ---- */
-.qcard{position:relative;aspect-ratio:1/1;cursor:pointer;border-radius:12px;
-  background-image:url(/art/quest-cards.webp);background-size:700% 700%;
-  background-repeat:no-repeat;
-  background-position:calc(var(--col) * 100% / 6) calc(var(--row) * 100% / 6);
+.qcard{position:relative;aspect-ratio:1/1;cursor:pointer;perspective:900px;
   transition:transform .16s ease,filter .16s ease}
 .qcard:hover,.qcard:focus-visible{transform:translateY(-3px);outline:none;
   filter:drop-shadow(0 12px 18px rgba(0,0,0,.6)) brightness(1.07)}
 .qcard.done{opacity:.35;filter:grayscale(.6)}
 .qcard.done:hover{filter:grayscale(.32) brightness(1.05)}
+.qcard .flip{position:absolute;inset:0;transform-style:preserve-3d;
+  transition:transform .5s cubic-bezier(.3,.8,.3,1)}
+.qcard.flipped .flip{transform:rotateY(180deg)}
+.face{position:absolute;inset:0;border-radius:12px;
+  backface-visibility:hidden;-webkit-backface-visibility:hidden;
+  background-image:url(/art/quest-cards.webp);background-size:700% 700%;
+  background-repeat:no-repeat;
+  background-position:calc(var(--col) * 100% / 6) calc(var(--row) * 100% / 6)}
+.face.back{transform:rotateY(180deg)}
+.face.back:after{content:'';position:absolute;inset:6%;border-radius:10px;
+  border:1px solid var(--ink);opacity:.5;
+  background:radial-gradient(ellipse at 50% 50%,rgba(0,0,0,.55),rgba(0,0,0,.12) 70%)}
 .qmini{position:absolute;top:10px;right:10px;z-index:3;padding:3px 9px;font-size:.7rem;
   font-weight:700;border-radius:8px;border:0;color:#241a05;letter-spacing:.04em;
   background:linear-gradient(180deg,#ffe9a8,#d8b25a);box-shadow:0 4px 12px -6px #000}
@@ -5573,33 +5767,45 @@ body[data-w="4"]{--acc:#e6b768;--acc2:#8a5f22;--glow:rgba(230,183,104,.4);
   padding:18px;background:rgba(5,4,3,.76)}
 .qmask.on{display:flex}
 .qdlg{width:min(660px,100%);max-height:88vh;overflow:auto;background:#12100c;
-  border:1px solid var(--ink,var(--acc2));border-radius:18px;padding:20px 22px 22px;
-  box-shadow:0 40px 90px -40px #000, 0 0 0 1px rgba(255,255,255,.04) inset;
+  background:color-mix(in srgb,var(--ink,#7a6a3a) 9%,#0c0a07);
+  border:2px solid var(--ink,var(--acc2));border-radius:18px;padding:20px 22px 22px;
+  box-shadow:0 40px 90px -40px #000, 0 0 70px -34px var(--ink,transparent),
+    0 0 0 1px rgba(255,255,255,.04) inset;
   animation:pop .22s ease-out}
 @keyframes pop{from{transform:scale(.94);opacity:0}to{transform:scale(1);opacity:1}}
 .qdlg h2{font-family:Georgia,serif;font-weight:400;font-size:1.42rem;margin:8px 0 4px;
+  color:var(--ink);
   color:var(--ink,var(--ink))}
 .qd-head{display:flex;align-items:center;gap:10px}
 .qd-x{padding:2px 10px;font-size:1.05rem;line-height:1.3}
-.qchip{font-size:.6rem;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);
-  border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-weight:400}
+.qchip{font-size:.6rem;letter-spacing:.1em;text-transform:uppercase;color:var(--ink);
+  border:1px solid var(--ink);border-radius:6px;padding:1px 6px;font-weight:400;opacity:.85}
 .qreqwrap{margin:10px 0 4px;padding:14px 16px 15px;border-radius:14px;
   border:1px solid var(--ink,var(--acc));background:linear-gradient(180deg,
   rgba(255,255,255,.07),rgba(255,255,255,.02));box-shadow:0 0 26px -14px var(--ink,var(--acc))}
 .qreqcap{display:block;font-size:.6rem;letter-spacing:.2em;text-transform:uppercase;
-  color:var(--muted);margin-bottom:4px}
+  color:var(--ink);opacity:.8;margin-bottom:4px}
 .qreq{margin:0;font-family:Georgia,'Times New Roman',serif;font-weight:700;
   font-size:clamp(1.45rem,3.4vw,2.15rem);line-height:1.14;letter-spacing:.005em;
   color:var(--ink,var(--acc))}
 .qline{color:var(--muted);font-size:.9rem;margin:3px 0 0}
 .qbar{height:6px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden;
   margin:12px 0 6px}
-.qbar i{display:block;height:100%;border-radius:99px;
+.qbar i{display:block;height:100%;border-radius:99px;box-shadow:0 0 12px var(--ink);
   background:linear-gradient(90deg,var(--acc2),var(--ink,var(--acc)));transition:width .45s ease}
 .qnote{color:var(--muted);font-size:.78rem;font-variant-numeric:tabular-nums}
-.qd-pay{margin:12px 0 16px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;
-  background:rgba(255,255,255,.02)}
-.qd-pay b{font-variant-numeric:tabular-nums;color:var(--ink,var(--acc))}
+.qd-pay{margin:12px 0 16px;padding:12px 14px;border:1px solid #8a6a1f;border-radius:12px;
+  font-size:.95rem;color:#f6d98a;letter-spacing:.01em;
+  background:linear-gradient(180deg,rgba(255,206,84,.13),rgba(255,206,84,.04));
+  box-shadow:0 0 30px -20px #ffce54 inset}
+.qd-pay .paylab{font-size:.62rem;letter-spacing:.18em;text-transform:uppercase;
+  color:#c9a45c;margin-right:8px}
+.qd-pay b{font-variant-numeric:tabular-nums;color:#ffe6a6;font-weight:700}
+.qd-pay .item{color:#f6d98a}
+.qd-pay .sep{color:#8a6a1f;padding:0 7px}
+.qwiki{display:inline-block;margin-top:8px;color:var(--ink);opacity:.9;font-size:.84rem;
+  text-decoration:none;border-bottom:1px dotted var(--ink)}
+.qwiki:hover{opacity:1}
 .qd-row{display:flex;gap:10px;align-items:center;margin-top:8px;flex-wrap:wrap}
 textarea{width:100%;font:inherit;font-size:.9rem;background:#0b0a07;color:var(--ink);
   border:1px solid var(--line);border-radius:10px;padding:9px 11px;resize:vertical}
@@ -6189,27 +6395,69 @@ def admin_live(request: Request, db=Depends(get_db)):
 
 
 def quest_card(db, user) -> dict:
-    """The quests half of the same card: the tier, the pass, and the seven rooms."""
+    """The quests half of the card: the tier, the pass, the seven rooms, and what is in hand."""
     tier = quest_tier_of(db, user)
     claimed = claims_of(db, user.id)
     rooms = []
+    ready = 0
     for room in QUEST_ROOMS:
         stats = room_stats(db, user.id, room["key"])
         mine = [k for k in claimed if k.startswith(room["key"] + ".")]
+        open_ = 0
+        for t in range(1, tier + 1):
+            for spec in quest_specs(room["key"], t):
+                if spec["key"] not in claimed and quest_done(stats, spec):
+                    open_ += 1
+        ready += open_
         rooms.append({"key": room["key"], "name": room["name"],
                       "unit": room["unit"],
                       "unit_plural": "days" if room["unit"] == "day" else "battles",
                       "points": stats["points"], "count": stats["count"],
-                      "best": stats["best"], "battles": stats["battles"],
-                      "claimed": len(mine)})
+                      "best": stats["best"], "longest": stats["longest"],
+                      "battles": stats["battles"], "claimed": len(mine),
+                      "available": tier * 7, "open": open_})
     xp = xp_total(db, user.id)
-    bits = int(db.execute(select(func.coalesce(func.sum(QuestClaim.bits), 0))
-                          .where(QuestClaim.user_id == user.id)).scalar() or 0)
+    level = pass_level(xp)
+    taken = pass_taken(db, user.id)
+    bits_quests = int(db.execute(select(func.coalesce(func.sum(QuestClaim.bits), 0))
+                                 .where(QuestClaim.user_id == user.id)).scalar() or 0)
+    bits_pass = sum(pass_bits(lv, tier) for lv in taken)
+    frag = fragments_of(db, user.id)
+    fragments = []
+    for key in FRAGMENT_ORDER:
+        many = int(frag.get(key, 0))
+        if many:
+            fragments.append({"key": key, "name": item_name(key), "emoji": item_emoji(key),
+                              "qty": many, "parts": many % FRAGMENTS_PER_BOOSTER,
+                              "boosters": many // FRAGMENTS_PER_BOOSTER})
+    held = {k: int(q or 0) for k, q in db.execute(
+        select(Award.key, func.sum(Award.qty)).where(Award.user_id == user.id)
+        .group_by(Award.key)).all()}
+    assets = [{"key": k, "name": item_name(k), "emoji": item_emoji(k), "qty": v}
+              for k, v in sorted(held.items(), key=lambda kv: (SHEET_ORDER(kv[0]), kv[0]))
+              if v]
+    table = pass_table()
+    nxt = next((row for row in table if row["level"] == level + 1), None)
+    nxt_level = min(PASS_LEVELS, level + 1)
     return {"tier": tier, "tier_name": QUEST_TIER_NAME[tier],
             "tier_long": QUEST_TIERS[tier - 1]["long"],
-            "xp": xp, "level": pass_level(xp), "claimed": len(claimed),
-            "pass_done": len(pass_taken(db, user.id)), "pass_levels": PASS_LEVELS,
-            "bits": bits, "rooms": rooms}
+            "xp": xp, "level": level, "claimed": len(claimed), "open": ready,
+            "pass_done": len(taken), "pass_levels": PASS_LEVELS,
+            "pass_total": PASS_TOTAL, "pass_total_tier": pass_total(tier),
+            "bits": bits_quests, "bits_quests": bits_quests, "bits_pass": bits_pass,
+            "bits_all": bits_quests + bits_pass,
+            "fragments": fragments, "assets": assets,
+            "frag_qty": sum(f["qty"] for f in fragments),
+            "next": {"level": nxt_level, "open": nxt_level <= level,
+                     "xp": pass_need(nxt_level), "bits": pass_bits(nxt_level, tier),
+                     "items": _item_list(nxt["items"]) if nxt else []},
+            "rooms": rooms}
+
+
+def SHEET_ORDER(key) -> int:
+    """Boosters and tokens in the order the hand-over sheet lists them, fragments after."""
+    order = PRIZE_KEYS + FRAGMENT_ORDER
+    return order.index(key) if key in order else len(order)
 
 
 def player_stats(db, user) -> dict:
