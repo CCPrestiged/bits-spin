@@ -1600,7 +1600,7 @@ padding:2px 0}
 .oddsbox summary::-webkit-details-marker{display:none}
 .oddsbox summary .lab{margin:0}
 .oddsbox summary .more{margin-left:auto;color:var(--acc);font-size:.84rem;white-space:nowrap}
-.oddsbox summary .more::after{content:'▾';display:inline-block;margin-left:6px;
+.oddsbox summary .more::after{content:'â–¾';display:inline-block;margin-left:6px;
 transition:.2s}
 .oddsbox[open] summary .more::after{transform:rotate(180deg)}
 .oddsbox ol{list-style:none;margin:14px 0 0;padding:0;
@@ -3373,6 +3373,121 @@ QUEST_TIERS = [
 ]
 QUEST_TIER_NAME = {b["t"]: b["name"] for b in QUEST_TIERS}
 
+# --------------------------------------------------------------------------------- the clock
+# Every quest runs on a clock, and the seven cards of a tier are the seven clocks, shortest on
+# the left. The boundaries are UTC, which is the only midnight a team spread across Europe can
+# agree on. The three-day clock counts from a fixed Monday so that two players are never inside
+# different three-day blocks, and the seasons turn on the first of March, June, September and
+# December rather than at the equinox: a calendar month is something a player can look up.
+PERIODS = [
+    {"key": "daily", "name": "Daily", "xp": 25, "base": 80},
+    {"key": "tridaily", "name": "Three days", "xp": 50, "base": 210},
+    {"key": "weekly", "name": "Weekly", "xp": 100, "base": 560},
+    {"key": "monthly", "name": "Monthly", "xp": 180, "base": 1450},
+    {"key": "seasonal", "name": "Seasonal", "xp": 320, "base": 3600},
+    {"key": "yearly", "name": "Yearly", "xp": 600, "base": 18500},
+    {"key": "perm", "name": "Permanent", "xp": 1000, "base": 30500},
+]
+PERIOD = {p["key"]: p for p in PERIODS}
+PERIOD_INDEX = {p["key"]: i for i, p in enumerate(PERIODS)}
+# How many days a window holds. Permanent is not a window: it is everything that ever happened.
+WINDOW_DAYS = {"daily": 1, "tridaily": 3, "weekly": 7, "monthly": 30,
+               "seasonal": 91, "yearly": 365, "perm": 0}
+TRIDAY_EPOCH = dt.date(2024, 1, 1)      # a Monday, so the three-day blocks never drift
+SEASON_MONTHS = (3, 6, 9, 12)
+
+
+def _midnight(day) -> dt.datetime:
+    return dt.datetime(day.year, day.month, day.day, tzinfo=dt.timezone.utc)
+
+
+def _add_months(day, months):
+    month = day.month - 1 + months
+    year = day.year + month // 12
+    return dt.date(year, month % 12 + 1, 1)
+
+
+def _season_start(day) -> dt.date:
+    """The 1st of March, June, September or December that opened the season we are in."""
+    back = (day.month - SEASON_MONTHS[0]) // 3
+    return _add_months(dt.date(day.year, SEASON_MONTHS[0], 1), 3 * back)
+
+
+def period_window(period, now=None) -> dict:
+    """Where we are in one period: when it opened, when it turns over, and a name for it.
+
+    The name is the ISO date it opened, which is what the site seeds a quest's numbers from and
+    what a claim is filed under, so a claim from last week can never answer this week's quest.
+    """
+    if period == "perm":
+        return {"period": period, "start": None, "end": None, "id": "perm"}
+    day = _aware(now or utcnow()).date()
+    if period == "daily":
+        start = _midnight(day)
+        end = start + dt.timedelta(days=1)
+    elif period == "tridaily":
+        start = _midnight(day) - dt.timedelta(days=(day - TRIDAY_EPOCH).days % 3)
+        end = start + dt.timedelta(days=3)
+    elif period == "weekly":
+        start = _midnight(day) - dt.timedelta(days=day.weekday())      # Monday
+        end = start + dt.timedelta(days=7)
+    elif period == "monthly":
+        start = _midnight(day.replace(day=1))
+        end = _midnight(_add_months(day.replace(day=1), 1))
+    elif period == "seasonal":
+        start = _midnight(_season_start(day))
+        end = _midnight(_add_months(start.date(), 3))
+    else:                                                              # yearly
+        start = _midnight(day.replace(month=1, day=1))
+        end = _midnight(day.replace(year=day.year + 1, month=1, day=1))
+    return {"period": period, "start": start, "end": end, "id": start.date().isoformat()}
+
+
+def window_left(period, now=None) -> int:
+    """Seconds until the window turns over. None for a permanent quest, which never does."""
+    win = period_window(period, now)
+    if win["end"] is None:
+        return None
+    return max(0, int((win["end"] - _aware(now or utcnow())).total_seconds()))
+
+
+def _unit_word(n, daily) -> str:
+    if int(n) == 1:
+        return "day" if daily else "battle"
+    return "days" if daily else "battles"
+
+
+def _sessions(room_key, period) -> int:
+    """How many nights or battles a window can hold.
+
+    A point room runs every day, so a week is seven sessions. A league room plays one fixture a
+    week, so a month is four and a season is thirteen - which is why the league's ladder starts
+    at the weekly clock instead of the daily one.
+    """
+    days = WINDOW_DAYS.get(period) or 0
+    if not days:
+        return 0
+    if QUEST_ROOM[room_key]["unit"] == "day":
+        return days
+    return max(1, int(round(days / 7.0)))
+
+
+def period_of(room_key, key) -> str:
+    """Which clock a quest runs on.
+
+    A room that plays every day has one of each of the seven. A room that plays one fixture a
+    week cannot: a daily quest there would be a quest nobody could finish on six days out of
+    seven. Those rooms start at the weekly clock, where a week is exactly one fixture, and two
+    pairs share a clock because that is how many ways there are to be good at a league night.
+    """
+    if QUEST_ROOM[room_key]["unit"] == "day":
+        return {"peak": "daily", "haul": "tridaily", "count": "weekly", "row": "monthly",
+                "seq": "seasonal", "mega": "yearly", "total": "perm"}[key]
+    return {"peak": "weekly", "haul": "monthly", "row": "monthly", "count": "seasonal",
+            "top": "seasonal", "promo": "seasonal", "carry": "seasonal", "podium": "seasonal",
+            "seq": "seasonal", "mega": "yearly", "total": "perm"}[key]
+
+
 ARCH = [
     {"key": "peak", "pay": 1.0, "xp": 120, "kind": "peak", "name": "Biggest night",
      "line": "score %s points in one battle"},
@@ -3380,8 +3495,8 @@ ARCH = [
      "line": "score %s points here, all of it counting"},
     {"key": "count", "pay": 1.0, "xp": 180, "kind": "count", "name": "Showing up",
      "line": "score points on %s %s"},
-    {"key": "streak", "pay": 1.3, "xp": 250, "kind": "streak", "name": "Unbroken",
-     "line": "%s %s in a row with points"},
+    {"key": "haul", "pay": 1.3, "xp": 250, "kind": "haul", "name": "Unbroken",
+     "line": "score %s points %s"},
     {"key": "row", "pay": 1.4, "xp": 300, "kind": "row", "name": "Back to back",
      "line": "%s %s in a row with at least %s points"},
     {"key": "seq", "pay": 2.5, "xp": 600, "kind": "seq", "name": "The climb",
@@ -3414,7 +3529,7 @@ LEAGUE_SPECIAL = {1: L_PROMO, 2: L_PROMO, 3: L_PROMO, 4: L_PROMO,
                   5: L_CARRY, 6: L_CARRY, 7: L_PODIUM}
 # The place thresholds are counts of battles, so they do not lean on the room's pace.
 PROMO = [1, 2, 3, 4, 0, 0, 0]        # only the four tiers where rising twice is possible
-TOP = [1, 2, 3, 4, 5, 6, 8]          # #1 player in the team battle
+TOP = [1, 2, 3, 4, 5, 6, 7]          # #1 in the team, out of the season's fixtures
 CARRY = [0, 0, 0, 0, 1, 2, 0]        # the middle tiers only, as asked
 PODIUM = [0, 0, 0, 0, 0, 0, 3]       # top three of the whole arena
 ARCHS_FOR = {room: ARCH for room in QUEST_ROOM_KEYS}
@@ -3446,8 +3561,9 @@ ROOM_SEQ = {
     "rapid8": ("fib", [0, 0, 1, 1, 2, 1, 2], [3, 4, 4, 5, 5, 6, 6]),
     "frcc": ("lucky", [0, 0, 1, 1, 2, 2, 3], [2, 3, 3, 4, 4, 5, 5]),
 }
-MEGA = {"pay": 8.0, "xp": 2000}
-MEGA_LINE = "score %s points here, on %s %s, with %s %s in a row"
+# The monument lost its run of nights: what it asks for is a pile of points built on a
+# fixed number of turnouts, and the word "exactly" is there to say the count is the ask.
+MEGA_LINE = "score %s+ points on exactly %s %s"
 
 
 
@@ -3459,7 +3575,7 @@ QUEST_NAMES = {
                   "A Storm Collected", "The Thunder Archive", "All the Lightning There Is"],
         "count": ["First Sprint", "Repeated Sparks", "The Quick Habit", "Tower Regular",
                   "Every Bell Struck", "The Unmissing Hour", "Keeper of Every Hour"],
-        "streak": ["Two Fast Nights", "Back Again, Fast", "Unbroken Speed", "The Blink Streak",
+        "haul": ["Two Fast Nights", "Back Again, Fast", "Unbroken Speed", "The Blink Streak",
                    "Sparks Without Pause", "The Relentless Clock", "The Clock That Never Sleeps"],
         "row": ["Fast Twice", "Speed Held", "The Pace Line", "Quick and Steady",
                 "The Tower's Tempo", "Thunder on Schedule", "The Law of the Tower"],
@@ -3515,7 +3631,7 @@ QUEST_NAMES = {
                   "The Pavilion Ledger", "The Endless Night", "The Thousand Laughs"],
         "count": ["Show Up, Laugh", "Nightly Habit", "The Regulars", "Lantern Keeper",
                   "Every Night Told", "The Never-Empty Hall", "The Ceaseless Pavilion"],
-        "streak": ["Two Nights Out", "Stitched Nights", "Unbroken Laugh", "The Night Shift",
+        "haul": ["Two Nights Out", "Stitched Nights", "Unbroken Laugh", "The Night Shift",
                    "Laugh Without Pause", "The Long Vigil", "The Eternal Evening"],
         "row": ["Steady Laughs", "Back-to-Back Nights", "The Rhythm", "Nightly Quota",
                 "The Standing Ovation", "The Roaring Week", "The Pavilion's Law"],
@@ -3533,7 +3649,7 @@ QUEST_NAMES = {
         "count": ["First Crossing", "Back at the Gate", "The Regular Traveller",
                   "The Gate's Habit", "Always Passing Through", "The Gatekeeper's Friend",
                   "The One Who Never Stops"],
-        "streak": ["Two Gates", "Through Again", "Unbroken Road", "The Long Journey",
+        "haul": ["Two Gates", "Through Again", "Unbroken Road", "The Long Journey",
                    "No Gate Missed", "The Endless Road", "The Road Without End"],
         "row": ["Two Good Gates", "Steady Passage", "The Even Road", "The Grand Rhythm",
                 "The Caravan's Pace", "The Grand Procession", "The Law of the Road"],
@@ -3549,7 +3665,7 @@ QUEST_NAMES = {
                   "The Realm's Store", "Seasons of Points", "All the Realm's Harvest"],
         "count": ["First Evening", "Back in the Realm", "The Quiet Habit", "A Settled Seat",
                   "The Patient Regular", "The Realm's Own", "The Ever-Patient"],
-        "streak": ["Two Evenings", "Still Here", "Unbroken Calm", "A Season Held",
+        "haul": ["Two Evenings", "Still Here", "Unbroken Calm", "A Season Held",
                    "No Evening Lost", "The Endless Season", "The Season Without End"],
         "row": ["Two Steady Nights", "The Pace Kept", "The Slow Rhythm", "The Long Beat",
                 "The Realm's Pulse", "The Deep Drum", "The Law of the Realm"],
@@ -3566,7 +3682,7 @@ QUEST_NAMES = {
         "count": ["First Visit", "Back at the Club", "The Club Habit", "A Seat by the Fire",
                   "Always on a Club Night", "The Keeper of the Hearth",
                   "The One Who Tends the Fire"],
-        "streak": ["Two Club Nights", "Again, and Again", "Unbroken Fire", "The Long Watch",
+        "haul": ["Two Club Nights", "Again, and Again", "Unbroken Fire", "The Long Watch",
                    "No Night Cold", "The Fire That Never Dies", "The Eternal Hearth"],
         "row": ["Two Warm Nights", "Steady Fire", "The Club Rhythm", "The Forge Beat",
                 "The Anvil's Pulse", "The Hammering", "The Law of the Fortress"],
@@ -3599,34 +3715,10 @@ TIER_STYLE = {
 # from one pace at tier 1 to most of that room's ceiling at tier 7, which is a whole day at the
 # board rather than a good evening.
 PEAK_TOP = 0.7                      # the share of a room's ceiling a tier 7 night has to reach
-TOTAL = [8, 14, 22, 34, 50, 72, 100]
-COUNT_DAY = [3, 5, 8, 12, 17, 24, 32]
-COUNT_BATTLE = [2, 3, 5, 7, 10, 14, 18]
-STREAK_DAY = [2, 3, 4, 5, 7, 9, 11]
-STREAK_BATTLE = [2, 3, 4, 5, 6, 7, 9]
-ROW_N = [2, 3, 3, 4, 4, 5, 5]
+# How high the bar sits in a back-to-back run, as a multiple of the room's pace.
 ROW_K = [0.35, 0.45, 0.6, 0.75, 0.95, 1.2, 1.5]
-MEGA_TOTAL = [16, 36, 65, 105, 160, 240, 340]
-MEGA_COUNT_DAY = [8, 13, 20, 29, 41, 56, 74]
-MEGA_COUNT_BATTLE = [4, 7, 10, 15, 21, 29, 38]
-MEGA_STREAK_DAY = [3, 4, 5, 6, 8, 10, 12]
-MEGA_STREAK_BATTLE = [2, 3, 4, 5, 6, 7, 8]
-
-# One purse per tier, times how big the quest is. This is the wheel's scale: a Wheel I spin
-# costs 300 and pays 50-1000, a Wheel III spin costs 30,000. A tier 1 quest is about one Wheel I
-# spin; a tier 7 monument is a dozen Wheel III spins.
-TIER_BITS = [300, 800, 2000, 6000, 20000, 70000, 250000]
-# The monument is priced on its own: it is the top of a room at a tier, and the numbers above
-# would leave the hardest quest in the palace paying less than the tier's pass is worth.
-MEGA_BITS = [2500, 6000, 15000, 45000, 200000, 700000, 2500000]
-ARCH_ITEMS = {3: {"frag_x2": 1}, 4: {"frag_x2": 2}, 5: {"frag_x3": 2},
-              6: {"frag_x5": 2}, 7: {"frag_x5": 3}}
-# The biggest shapes and the monuments hand over something at every tier from three up. Only
-# consumables: fragments, Boosters and the odd Legacy piece. No logos, no prefixes.
-ARCH_ITEMS_BIG = {5: {"frag_x3": 1}, 6: {"frag_x5": 1}, 7: {"frag_x5": 2}}
-MEGA_ITEMS = {1: {}, 2: {}, 3: {"frag_x2": 1}, 4: {"bits_x2": 1, "frag_x2": 2},
-              5: {"bits_x2": 2, "frag_x5": 1}, 6: {"bits_x3": 1, "frag_x5": 2},
-              7: {"bits_x5": 1, "legacy_x3": 1, "frag_x10": 2}}
+# One pass of everything, for the record: a tier 1 card is about one Wheel I spin (300) and a
+# tier 7 permanent card is a dozen Wheel III spins (30,000 each).
 
 
 def quest_tier(title_index_value) -> int:
@@ -3742,8 +3834,8 @@ def _qround(value) -> int:
     if value >= 200:
         return int(round(value / 10.0)) * 10
     if value >= 20:
-        return int(round(value / 5.0)) * 5
-    return max(1, int(round(value)))
+        return int(value / 5.0 + 0.5) * 5
+    return max(1, int(value + 0.5))
 
 
 def _qscale(points, pace) -> int:
@@ -3758,11 +3850,143 @@ def peak_need(room_key, tier) -> int:
     return _qround(pace * (top / float(pace)) ** ((tier - 1) / 6.0))
 
 
-def quest_purse(tier, pay) -> int:
-    bits = TIER_BITS[tier - 1] * pay
-    if bits >= 1000:
-        return int(round(bits / 100.0)) * 100
-    return int(round(bits / 10.0)) * 10
+# What one tier multiplies a quest's money by. The palace pays for effort and for patience:
+# a daily is pocket change and a permanent is a monument, and the tier decides the scale of both.
+QUEST_TIER_MULT = [1, 1.6, 2.6, 4.2, 6.8, 11, 18]
+
+# Fragments and bottles only come off the long quests. A daily that paid a fragment would pay
+# three hundred and sixty-five a year, which is not a reward, it is a printing press.
+PERIOD_ITEMS = {
+    "monthly": {3: {"frag_x2": 1}, 4: {"frag_x2": 2}, 5: {"frag_x3": 1},
+                6: {"frag_x3": 2}, 7: {"frag_x5": 1}},
+    "seasonal": {3: {"frag_x2": 2}, 4: {"frag_x3": 1}, 5: {"frag_x3": 2},
+                 6: {"frag_x5": 1}, 7: {"frag_x5": 2}},
+    "yearly": {3: {"frag_x3": 1}, 4: {"frag_x5": 1}, 5: {"frag_x5": 2},
+               6: {"bits_x2": 1, "frag_x10": 1}, 7: {"bits_x3": 1, "frag_x10": 2}},
+    "perm": {3: {"bits_x2": 1}, 4: {"bits_x3": 1},
+             5: {"bits_x5": 1, "frag_x10": 1}, 6: {"bits_x10": 1, "legacy_x2": 1},
+             7: {"bits_x10": 2, "legacy_x5": 1}},
+}
+
+# How much of a window's sessions each shape asks for, tier by tier. A count is a count of
+# turnouts; a streak is the same count without a gap in it.
+COUNT_SHARE = [0.15, 0.28, 0.4, 0.55, 0.7, 0.85, 0.95]
+# A short haul is half a big night per session the window holds: three sessions in a three-day
+# window, four or five fixtures in a month of league. Half, because a night is what a player
+# reaches for once and a haul is what they do because they turned up every time.
+HAUL_SHARE = 0.5
+ROW_DAY = [2, 2, 3, 3, 4, 4, 5]           # in a row, out of thirty days
+ROW_BATTLE = [2, 2, 2, 3, 3, 3, 3]        # in a row, out of four or five fixtures
+# A year holds 365 days or 52 fixtures. The top tier asks for a little over half of them, which
+# is what a year of turning up actually looks like.
+# The permanent card is priced off the year in front of it, because the year is the biggest
+# window that still has a shape: two and a half of them is a career in the room.
+PERM_OF_YEARLY = 2.5
+MEGA_DAY = [24, 40, 60, 90, 120, 160, 200]
+MEGA_BATTLE = [6, 9, 13, 17, 22, 26, 30]
+# A single big night is smaller when the window is only a day: the ceiling of a room is what a
+# whole day at the board can give, not what one evening can.
+HAUL_WHEN = {"tridaily": "in three days", "weekly": "this week", "monthly": "this month",
+             "seasonal": "this season", "yearly": "this year"}
+PEAK_SHARE = {"daily": 0.55, "tridaily": 0.62, "weekly": 0.8, "monthly": 0.9,
+              "seasonal": 1.0, "yearly": 1.0, "perm": 1.0}
+
+
+def _rand(seed) -> float:
+    h = hashlib.blake2s(str(seed).encode("utf-8"), digest_size=8).digest()
+    return int.from_bytes(h, "big") / float(1 << 64)
+
+
+def _pick(seed, n) -> int:
+    return int(_rand(seed) * n) % max(1, n)
+
+
+def _step_for(v) -> int:
+    """The grid a number sits on: the same one _qround uses, so a refresh moves a number
+    without taking it off the round numbers a player can hold in their head."""
+    v = float(v)
+    if v >= 5000:
+        return 500
+    if v >= 1000:
+        return 100
+    if v >= 200:
+        return 10
+    if v >= 20:
+        return 5
+    return 1
+
+
+def _stretch_factor(seed) -> float:
+    """How much this window stretches a whole ladder: a fifth either way."""
+    return 0.80 + 0.40 * _rand(seed)
+
+
+def _stretch(base_of, tier, f) -> int:
+    """One number of a ladder after the ladder has been stretched by `f`.
+
+    The seven numbers of a shape move together rather than each on its own, which is what
+    keeps a refresh honest: tier 4 can never come out harder than tier 5 because of a lucky
+    hash, and two tiers can never print the same ask - if the stretch closes the gap, the
+    higher tier is pushed a step further up.
+    """
+    prev, value = 0, 0
+    for tt in range(1, tier + 1):
+        value = _qround(base_of(tt) * f)
+        if value <= prev:
+            value = prev + _step_for(prev)
+        prev = value
+    return value
+
+
+def _bit_step(x) -> int:
+    if x < 1000:
+        return 10
+    if x < 10000:
+        return 50
+    if x < 100000:
+        return 500
+    return 5000
+
+
+def quest_purse(tier, period) -> int:
+    """What one quest pays: the period's own money times what the tier is worth."""
+    x = PERIOD[period]["base"] * QUEST_TIER_MULT[tier - 1]
+    return _round_to(x, _bit_step(x))
+
+
+def _climb(room_key, tier, shift):
+    """One tier's ladder, moved along its sequence by `shift`.
+
+    A step along the sequence is the climb's own small variance. It is refused when it would
+    print the list the tier above or below is printing, because two identical cards in one
+    room read like a mistake rather than a refresh.
+    """
+    kind, at, sizes = ROOM_SEQ[room_key]
+    seq = SEQUENCES[kind]["steps"]
+    length = sizes[tier - 1]
+    start = at[tier - 1] + shift
+    if start + length > len(seq):
+        return None
+    steps = seq[start:start + length]
+    for other in (tier - 1, tier + 1):
+        if 1 <= other <= len(sizes):
+            o = at[other - 1]
+            if seq[o:o + sizes[other - 1]] == steps:
+                return None
+    return steps
+
+
+def _short_left(ms) -> str:
+    """The card's own little countdown, in the same shape the page keeps ticking."""
+    s = int(max(0, ms) // 1000)
+    d, s = divmod(s, 86400)
+    h, s = divmod(s, 3600)
+    m, s = divmod(s, 60)
+    if d:
+        return "%dd %02dh" % (d, h)
+    if h:
+        return "%dh %02dm" % (h, m)
+    return "%dm %02ds" % (m, s)
 
 
 def _qeffort(spec) -> int:
@@ -3776,8 +4000,10 @@ def _qeffort(spec) -> int:
     session = 5 if spec["plural"] == "days" else 6
     if kind in ("peak", "total"):
         return int(spec["need"])
-    if kind in ("count", "streak"):
+    if kind == "count":
         return int(spec["need"] * session)
+    if kind == "haul":
+        return int(spec["need"])
     if kind == "row":
         return int(spec["need"] * spec["k"])
     if kind == "seq":
@@ -3787,89 +4013,118 @@ def _qeffort(spec) -> int:
     return int(spec["need_total"] * 2)
 
 
-def quest_specs(room_key, tier) -> list:
-    """The seven quests of one room at one tier: the six, then the monument."""
+def _mega_count(room_key, daily, tier) -> int:
+    return (MEGA_DAY if daily else MEGA_BATTLE)[tier - 1]
+
+
+def _mega_total(room_key, daily, tier) -> int:
+    """The points a year of the room asks for, before the refresh stretches it."""
+    pace = QUEST_ROOM[room_key]["pace"]
+    return _qscale(_mega_count(room_key, daily, tier) * pace * (1.4 if daily else 2.0), 1)
+
+
+def quest_specs(room_key, tier, now=None) -> list:
+    """The seven quests of one room at one tier: one clock each, shortest on the left.
+
+    The two ends are fixed by the palace's own rules. The permanent quest is the room itself -
+    every point ever scored in it - so it never changes and never expires. The yearly one is
+    the monument: a year's worth of points on a stated number of turnouts. Everything between
+    runs on the clock that suits what it asks for.
+
+    Every threshold is read off a ladder that the window stretches as a whole (see _stretch),
+    so the ask is the same for every player until the window turns over, and then it is
+    slightly different for all of them.
+    """
     room = QUEST_ROOM[room_key]
     pace, daily = room["pace"], room["unit"] == "day"
     unit = "day" if daily else "battle"
+    plural = "days" if daily else "battles"
     t = tier - 1
     mine = QUEST_NAMES[room_key]
-    six = []
     if ARCHS_FOR[room_key] == "league":
         shapes = [ARCH[0], ARCH[1], L_TOP, L_COUNT, L_ROW, LEAGUE_SPECIAL[tier]]
     else:
-        shapes = ARCHS_FOR[room_key]
-    for arch in shapes:
-        spec = {"key": "%s.t%d.%s" % (room_key, tier, arch["key"]), "room": room_key,
-                "tier": tier, "arch": arch["key"],
-                "name": mine[arch["key"]][t],
-                "kind": arch["kind"], "xp": arch["xp"], "unit": unit,
-                "plural": "days" if daily else "battles",
-                "bits": quest_purse(tier, arch["pay"])}
-        if arch["key"] == "peak":
-            spec["need"] = peak_need(room_key, tier)
+        shapes = list(ARCHS_FOR[room_key])
+    out = []
+    for arch in shapes + [None]:                       # None is the monument
+        key = "mega" if arch is None else arch["key"]
+        period = period_of(room_key, key)
+        win = period_window(period, now)
+        # The seed names the room, the shape and the window, and not the tier: one refresh
+        # moves a whole ladder the same way.
+        f = _stretch_factor("%s|%s|%s" % (room_key, key, win["id"]))
+        spec = {"key": "%s.t%d.%s@%s" % (room_key, tier, key, win["id"]),
+                "room": room_key, "tier": tier, "arch": key,
+                "period": period, "period_name": PERIOD[period]["name"],
+                "window": {"id": win["id"], "start": win["start"], "end": win["end"]},
+                "name": mine[key][t],
+                "kind": "mega" if arch is None else arch["kind"],
+                "xp": PERIOD[period]["xp"], "bits": quest_purse(tier, period),
+                "unit": unit, "plural": plural,
+                "items": dict(PERIOD_ITEMS.get(period, {}).get(tier, {}))}
+        room_sessions = _sessions(room_key, period)
+        if key == "mega":
+            spec["need_count"] = min(_sessions(room_key, "yearly"),
+                                     _mega_count(room_key, daily, tier))
+            spec["need_total"] = _stretch(
+                lambda tt: _mega_total(room_key, daily, tt), tier, f)
+            spec["line"] = MEGA_LINE % ("{:,}".format(spec["need_total"]),
+                                        spec["need_count"],
+                                        _unit_word(spec["need_count"], daily))
+        elif key == "peak":
+            share = PEAK_SHARE[period]
+            spec["need"] = _stretch(
+                lambda tt: _qround(peak_need(room_key, tt) * share), tier, f)
             spec["line"] = arch["line"] % "{:,}".format(spec["need"])
-        elif arch["key"] == "total":
-            spec["need"] = _qscale(TOTAL[t], pace)
+        elif key == "total":
+            # The permanent card is the room itself, so it has to read bigger than the year in
+            # front of it: two and a half years of turning up, pinned, never stretched.
+            year = _mega_total(room_key, daily, tier)
+            spec["need"] = _qscale(year * PERM_OF_YEARLY, 1)
             spec["line"] = arch["line"] % "{:,}".format(spec["need"])
-        elif arch["key"] == "count":
-            spec["need"] = (COUNT_DAY if daily else COUNT_BATTLE)[t]
-            spec["line"] = arch["line"] % (spec["need"], "days" if daily else "battles")
-        elif arch["key"] == "streak":
-            spec["need"] = (STREAK_DAY if daily else STREAK_BATTLE)[t]
-            spec["line"] = arch["line"] % (spec["need"], "days" if daily else "battles")
-        elif arch["key"] in ("promo", "top", "carry", "podium"):
+        elif key == "haul":
+            # a window's worth of points rather than a run of nights: on a short clock the run
+            # has no room to be long, and one number that moves says more than two that cannot
+            spec["need"] = _stretch(
+                lambda tt: _qscale(room_sessions * peak_need(room_key, tt) * HAUL_SHARE, 1),
+                tier, f)
+            spec["line"] = arch["line"] % ("{:,}".format(spec["need"]), HAUL_WHEN[period])
+        elif key == "count":
+            # a count of turnouts is small enough that the refresh leaves it alone
+            need = max(1, min(room_sessions, int(round(room_sessions * COUNT_SHARE[t]))))
+            spec["need"] = need
+            spec["line"] = arch["line"] % (need, _unit_word(need, daily))
+        elif key in ("promo", "top", "carry", "podium"):
+            # a count of places, which is a statement about the league rather than a threshold
             spec["need"] = {"promo": PROMO, "top": TOP, "carry": CARRY,
-                            "podium": PODIUM}[arch["key"]][t]
+                            "podium": PODIUM}[key][t]
             spec["line"] = (arch["line_one"] if spec["need"] == 1 and arch.get("line_one")
                             else arch["line"] % spec["need"])
-        elif arch["key"] == "row":
-            spec["need"] = ROW_N[t]
-            spec["k"] = _qscale(ROW_K[t], pace)
-            spec["line"] = arch["line"] % (spec["need"], "days" if daily else "battles",
+        elif key == "row":
+            base_n = (ROW_DAY if daily else ROW_BATTLE)[t]
+            spec["need"] = max(2, min(room_sessions, base_n))
+            spec["k"] = _stretch(lambda tt: _qscale(ROW_K[tt - 1], pace), tier, f)
+            spec["line"] = arch["line"] % (spec["need"], _unit_word(spec["need"], daily),
                                            "{:,}".format(spec["k"]))
-        else:
-            kind, at, sizes = ROOM_SEQ[room_key]
+        else:                                              # the climb
+            kind = ROOM_SEQ[room_key][0]
             seq = SEQUENCES[kind]
-            length = sizes[t]
+            length = ROOM_SEQ[room_key][2][t]
             spec["need"] = length
-            spec["steps"] = seq["steps"][at[t]:at[t] + length]
+            # one step along the sequence, unless that would print a neighbour's card
+            spec["steps"] = (_climb(room_key, tier, _pick("%s|%s" % (kind, win["id"]), 2))
+                             or _climb(room_key, tier, 0))
             spec["line"] = arch["line"] % (
-                ", ".join(str(x) for x in spec["steps"]), length, "days" if daily else "battles")
+                ", ".join(str(x) for x in spec["steps"]), length, _unit_word(length, daily))
             spec["wiki"] = {"label": seq["name"],
                             "url": "https://en.wikipedia.org/wiki/" + seq["wiki"]}
-        if tier >= 3 and arch["key"] in ("fib", "row", "promo", "crown"):
-            spec["items"] = dict(ARCH_ITEMS[tier])
-        elif tier >= 5 and arch["key"] in ("peak", "total", "carry"):
-            spec["items"] = dict(ARCH_ITEMS_BIG[tier])
         spec["effort"] = _qeffort(spec)
-        six.append(spec)
-    # The painted frames run from a plain border to scrollwork and wings, left to right, so the
-    # seven quests of a tier are laid out by the size of the ask: the biggest night first, the
-    # ladder and the monument last. XP already states that size - 120 for a night, 600 for a
-    # climb, 2,000 for a monument - and the purse says it a second time.
-    six.sort(key=lambda q: (q["xp"], q["bits"]))
-    assert len({q["xp"] for q in six}) == 6, (room_key, tier)
-    for col, spec in enumerate(six):
+        out.append(spec)
+    # Left to right is short clock to long clock, which is also easy to hard. A league room has
+    # three cards on the same clock, so within a clock the money decides.
+    out.sort(key=lambda q: (PERIOD_INDEX[q["period"]], q["bits"]))
+    for col, spec in enumerate(out):
         spec["col"] = col
-    out = six
-    mega = {"key": "%s.t%d.mega" % (room_key, tier), "room": room_key, "tier": tier,
-            "arch": "mega", "col": 6, "name": mine["mega"][t],
-            "kind": "mega", "xp": MEGA["xp"], "unit": unit,
-            "plural": "days" if daily else "battles",
-            "bits": MEGA_BITS[tier - 1],
-            # a monument in a weekly room is scored on few rows, so its points are asked for
-            # three times over rather than twice: otherwise it could read like the long haul
-            "need_total": _qscale((MEGA_COUNT_BATTLE[t] * 3) if not daily
-                                  else MEGA_TOTAL[t], pace),
-            "need_count": (MEGA_COUNT_DAY if daily else MEGA_COUNT_BATTLE)[t],
-            "need_streak": (MEGA_STREAK_DAY if daily else MEGA_STREAK_BATTLE)[t],
-            "items": dict(MEGA_ITEMS[tier])}
-    mega["line"] = MEGA_LINE % ("{:,}".format(mega["need_total"]), mega["need_count"],
-                                "days" if daily else "battles",
-                                mega["need_streak"], "days" if daily else "battles")
-    mega["effort"] = _qeffort(mega)
-    out.append(mega)
     return out
 
 
@@ -3879,10 +4134,26 @@ def spec_wiki(key):
     return spec.get("wiki")
 
 
-def quest_spec(key):
-    """Find a quest by its key, without trusting the caller for anything else."""
-    parts = str(key or "").split(".")
-    if len(parts) != 3:
+def _why_not(key) -> str:
+    """A claim that fails should say the useful thing: replaced, or never existed."""
+    body = str(key or "").partition("@")[0]
+    parts = body.split(".")
+    if (len(parts) == 3 and parts[0] in QUEST_ROOM and parts[1].startswith("t")
+            and parts[1][1:].isdigit()):
+        return "That quest has turned over. Take the new one."
+    return "There is no quest with that name."
+
+
+def quest_spec(key, now=None):
+    """Find a quest by its key, without trusting the caller for anything else.
+
+    A key carries its window (``ultra.t6.peak@2026-12-09``), so a quest from a window that has
+    since turned over is simply not found: it cannot be claimed late, and its numbers cannot be
+    read out of date.
+    """
+    body, _, win = str(key or "").partition("@")
+    parts = body.split(".")
+    if len(parts) != 3 or not win:
         return None
     room, tpart, _ = parts
     if room not in QUEST_ROOM or not tpart.startswith("t") or not tpart[1:].isdigit():
@@ -3890,7 +4161,7 @@ def quest_spec(key):
     tier = int(tpart[1:])
     if not 1 <= tier <= len(QUEST_TIERS):
         return None
-    for spec in quest_specs(room, tier):
+    for spec in quest_specs(room, tier, now):
         if spec["key"] == key:
             return spec
     return None
@@ -3947,7 +4218,7 @@ def quest_climb(events, steps, gap=1) -> int:
     return best
 
 
-def league_rows(db, user_id, room) -> list:
+def league_rows(db, user_id, room, since=None) -> list:
     """One row per league battle: where the team finished, whether it moved, and where we were."""
     rows = db.execute(
         select(QuestScore.at, QuestScore.points, QuestScore.place, QuestScore.arena,
@@ -3958,6 +4229,8 @@ def league_rows(db, user_id, room) -> list:
     out = []
     for when, points, place, arena, rank, moved, division in rows:
         if when is None:
+            continue
+        if since is not None and _aware(when) < since:
             continue
         out.append({"at": _aware(when), "points": int(points or 0),
                     "place": int(place or 0), "arena": int(arena or 0),
@@ -3997,10 +4270,16 @@ def quest_stats(rows, room_key, league=None) -> dict:
     return out
 
 
-def room_stats(db, user_id, room_key) -> dict:
-    """The one call the pages make: the plain rows, plus the league places where they exist."""
-    rows = quest_rows(db, user_id, room_key)
-    league = league_rows(db, user_id, room_key) if room_key in LEAGUE_ROOMS else None
+def room_stats(db, user_id, room_key, since=None) -> dict:
+    """The one call the pages make: the plain rows, plus the league places where they exist.
+
+    `since` cuts the rows off at the start of a window, which is how a weekly quest is measured
+    over a week and a permanent one over everything. Filtering happens here rather than in the
+    query because a player has hundreds of rows, not millions.
+    """
+    rows = quest_rows(db, user_id, room_key, since)
+    league = (league_rows(db, user_id, room_key, since)
+              if room_key in LEAGUE_ROOMS else None)
     return quest_stats(rows, room_key, league)
 
 
@@ -4025,9 +4304,8 @@ LEAGUE_KINDS = ("promo", "top", "carry", "podium")
 
 
 def mega_met(stats, spec) -> bool:
-    return (stats["points"] >= spec["need_total"]
-            and stats["count"] >= spec["need_count"]
-            and stats["longest"] >= spec["need_streak"])
+    """The monument: a pile of points built on a stated number of turnouts."""
+    return stats["points"] >= spec["need_total"] and stats["count"] >= spec["need_count"]
 
 
 def quest_done(stats, spec) -> bool:
@@ -4041,8 +4319,8 @@ def quest_done(stats, spec) -> bool:
         return stats["points"] >= spec["need"]
     if spec["kind"] == "count":
         return stats["count"] >= spec["need"]
-    if spec["kind"] == "streak":
-        return stats["longest"] >= spec["need"]
+    if spec["kind"] == "haul":
+        return stats["points"] >= spec["need"]
     if spec["kind"] == "row":
         return quest_run(stats, spec["k"]) >= spec["need"]
     return quest_ladder(stats, spec["steps"]) >= spec["need"]
@@ -4053,39 +4331,52 @@ def _pct(have, need) -> int:
     return 100 if need <= 0 else int(min(100, 100.0 * int(have or 0) / need))
 
 
+WINDOW_WORD = {"daily": "today", "tridaily": "in these three days", "weekly": "this week",
+               "monthly": "this month", "seasonal": "this season", "yearly": "this year",
+               "perm": "ever"}
+
+
+def _clocked(spec, note) -> str:
+    """The little line under the bar says what it is counting, so 40 of 90 never reads as
+    "out of everything I have ever done"."""
+    word = WINDOW_WORD.get(spec.get("period"), "")
+    return "%s \u00b7 %s" % (note, word) if word else note
+
+
 def quest_progress(stats, spec) -> dict:
     """What the page needs: how far, out of how much, and a line of context."""
     if spec["kind"] == "mega":
         pct = int(min(100, min(100.0 * stats["points"] / max(1, spec["need_total"]),
-                               100.0 * stats["count"] / max(1, spec["need_count"]),
-                               100.0 * stats["longest"] / max(1, spec["need_streak"]))))
-        note = "%s / %s points · %s / %s %s · best run %s / %s %s" % (
+                               100.0 * stats["count"] / max(1, spec["need_count"]))))
+        note = "%s / %s points Â· %s / %s %s" % (
             "{:,}".format(stats["points"]), "{:,}".format(spec["need_total"]),
-            stats["count"], spec["need_count"], spec["plural"],
-            stats["longest"], spec["need_streak"], spec["plural"])
-        return {"have": pct, "need": 100, "pct": pct, "note": note,
+            stats["count"], spec["need_count"], spec["plural"])
+        return {"have": pct, "need": 100, "pct": pct, "note": _clocked(spec, note),
                 "done": mega_met(stats, spec)}
     kind = spec["kind"]
     if kind == "promo":
         return {"have": int(stats.get("promo", 0)), "need": int(spec["need"]),
                 "pct": _pct(stats.get("promo", 0), spec["need"]),
-                "note": "longest run of promotions so far: %s" % int(stats.get("promo", 0)),
+                "note": _clocked(spec, "longest run of promotions so far: %s"
+                                 % int(stats.get("promo", 0))),
                 "done": int(stats.get("promo", 0)) >= int(spec["need"])}
     if kind == "top":
         return {"have": int(stats.get("top", 0)), "need": int(spec["need"]),
                 "pct": _pct(stats.get("top", 0), spec["need"]),
-                "note": "times you were #1 in the team: %s" % int(stats.get("top", 0)),
+                "note": _clocked(spec, "times you were #1 in the team: %s"
+                                 % int(stats.get("top", 0))),
                 "done": int(stats.get("top", 0)) >= int(spec["need"])}
     if kind == "podium":
         return {"have": int(stats.get("podium", 0)), "need": int(spec["need"]),
                 "pct": _pct(stats.get("podium", 0), spec["need"]),
-                "note": "times you made the arena podium: %s" % int(stats.get("podium", 0)),
+                "note": _clocked(spec, "times you made the arena podium: %s"
+                                 % int(stats.get("podium", 0))),
                 "done": int(stats.get("podium", 0)) >= int(spec["need"])}
     if kind == "carry":
         return {"have": int(stats.get("carry", 0)), "need": int(spec["need"]),
                 "pct": _pct(stats.get("carry", 0), spec["need"]),
-                "note": "first in the arena on a night we went down: %s"
-                        % int(stats.get("carry", 0)),
+                "note": _clocked(spec, "first in the arena on a night we went down: %s"
+                                 % int(stats.get("carry", 0))),
                 "done": int(stats.get("carry", 0)) >= int(spec["need"])}
     if kind == "peak":
         have, note = stats["best"], "your best battle so far"
@@ -4093,8 +4384,8 @@ def quest_progress(stats, spec) -> dict:
         have, note = stats["points"], "everything you have scored here"
     elif kind == "count":
         have, note = stats["count"], "%s with points so far" % spec["plural"]
-    elif kind == "streak":
-        have, note = stats["longest"], "your longest run so far"
+    elif kind == "haul":
+        have, note = stats["points"], "points so far"
     elif kind == "row":
         have = quest_run(stats, spec["k"])
         note = "longest run at %s points or more: %s" % (spec["k"], have)
@@ -4103,7 +4394,8 @@ def quest_progress(stats, spec) -> dict:
         note = "longest climb so far: %s of %s" % (have, spec["need"])
     need = int(spec["need"])
     pct = 100 if need <= 0 else int(min(100, 100.0 * have / need))
-    return {"have": int(have), "need": need, "pct": pct, "note": note, "done": have >= need}
+    return {"have": int(have), "need": need, "pct": pct, "note": _clocked(spec, note),
+            "done": have >= need}
 
 
 # --------------------------------------------------------------------------------- the XP pass
@@ -4297,7 +4589,8 @@ def quest_tier_of(db, user) -> int:
     return quest_tier(title_index(row.get("title", "")))
 
 
-def quest_rows(db, user_id, room) -> list:
+def quest_rows(db, user_id, room, since=None) -> list:
+    """A player's scores in one room, oldest first. `since` is the window's opening bell."""
     rows = db.execute(select(QuestScore.at, QuestScore.points)
                       .where(QuestScore.user_id == user_id, QuestScore.room == room)
                       .order_by(QuestScore.at)).all()
@@ -4305,7 +4598,10 @@ def quest_rows(db, user_id, room) -> list:
     for when, points in rows:
         if when is None:
             continue
-        out.append((_aware(when), int(points or 0)))
+        when = _aware(when)
+        if since is not None and when < since:
+            continue
+        out.append((when, int(points or 0)))
     return out
 
 
@@ -4329,30 +4625,48 @@ def _item_list(mapping) -> list:
             for k, q in mapping.items() if q]
 
 
-def quest_board(db, user) -> dict:
+def quest_board(db, user, now=None) -> dict:
     """Everything the quests page draws, for one player."""
+    now = _aware(now or utcnow())
     tier = quest_tier_of(db, user)
     claimed = claims_of(db, user.id)
     rooms = []
     for room in QUEST_ROOMS:
-        stats = room_stats(db, user.id, room["key"])
+        ever = room_stats(db, user.id, room["key"])          # the headline numbers
+        by_window = {}
+
+        def stats_for(period, _room=room["key"], _cache=by_window):
+            """One pass over the rows per clock, not one per card: a tier's seven cards share
+            at most five clocks."""
+            if period not in _cache:
+                _cache[period] = room_stats(db, user.id, _room,
+                                            period_window(period, now)["start"])
+            return _cache[period]
+
         quests = []
         for t in range(1, tier + 1):
-            for spec in quest_specs(room["key"], t):
-                prog = quest_progress(stats, spec)
+            for spec in quest_specs(room["key"], t, now):
+                prog = quest_progress(stats_for(spec["period"]), spec)
+                ends = spec["window"]["end"]
                 quests.append({"key": spec["key"], "name": spec["name"], "line": spec["line"],
+                               "arch": spec["arch"],
                                "tier": t, "tier_name": QUEST_TIER_NAME[t],
                                "col": spec.get("col") or 0,
                                "kind": spec["kind"], "bits": spec["bits"], "xp": spec["xp"],
                                "effort": spec.get("effort") or 0,
+                               "period": spec["period"],
+                               "period_name": spec["period_name"],
+                               "ends": int(ends.timestamp() * 1000) if ends else 0,
+                               "now": int(now.timestamp() * 1000),
+                               "wiki": spec.get("wiki"),
                                "items": _item_list(spec.get("items") or {}),
                                "progress": prog, "claimed": spec["key"] in claimed})
         rooms.append({"key": room["key"], "name": room["name"], "unit": room["unit"],
                       "unit_plural": "days" if room["unit"] == "day" else "battles",
                       "blurb": room["blurb"], "pace": room["pace"],
-                      "stats": {"points": stats["points"], "count": stats["count"],
-                                "best": stats["best"], "longest": stats["longest"],
-                                "battles": stats["battles"]},
+                      "stats": {"points": ever["points"], "count": ever["count"],
+                                "best": ever["best"], "longest": ever["longest"],
+                                "battles": ever["battles"]},
                       "quests": quests})
     xp = xp_total(db, user.id)
     taken = pass_taken(db, user.id)
@@ -4386,6 +4700,7 @@ def quest_board(db, user) -> dict:
         "tiers": {str(t): TIER_STYLE[t]["ink"] for t in TIER_STYLE},
         "pass_open": len(opened),
         "rooms": rooms,
+        "now": int(now.timestamp() * 1000),
         "claimed": len(claimed),
         "bits_earned": bits_earned,
         "stats": {"done": len(claimed), "xp": xp, "pass_done": len(taken),
@@ -4414,16 +4729,16 @@ def _pay(db, user_id, bits, items, ref) -> list:
 
 def quest_claim(db, user, key, now=None) -> dict:
     """Claim one quest. Everything is recomputed here; the page is only a view."""
-    spec = quest_spec(key)
+    spec = quest_spec(key, now)
     if not spec:
-        raise Refused("There is no quest with that name.")
+        raise Refused(_why_not(key))
     if spec["tier"] > quest_tier_of(db, user):
         raise Refused("That quest is above your tier.")
     mine = db.execute(select(QuestClaim).where(QuestClaim.user_id == user.id,
                                                QuestClaim.key == spec["key"])).scalars().first()
     if mine:
         raise Refused("Already claimed.")
-    stats = room_stats(db, user.id, spec["room"])
+    stats = room_stats(db, user.id, spec["room"], spec["window"]["start"])
     if not quest_done(stats, spec):
         raise Refused("Not there yet.")
     got = _pay(db, user.id, spec["bits"], spec.get("items") or {}, spec["key"])
@@ -4802,7 +5117,7 @@ BITS and every point of XP is wiped the day the palace opens for real.</p></div>
 
 def top_bar(mark, user, pills="", links="", href="/"):
     """The corner of every page: the plain name goes to the realm, the coloured name goes to
-    whatever the page below belongs to — a wheel, the palace, the pass."""
+    whatever the page below belongs to â€” a wheel, the palace, the pass."""
     label = ""
     if mark:
         label = (' &middot; <a class="brand mk" href="%s" title="%s"><b>%s</b></a>'
@@ -4916,7 +5231,7 @@ def palace_page(user, board, admin=False, banner="") -> str:
                      if board["pass_open"] else "nothing open yet")
             .replace("__PASSTOTAL__", fmt(pass_total(board["tier"])))
             .replace("__RESET__", (reset_form() if admin else "")))
-    return page(body + STATS_MODAL + MY_STATS_JS, title="Real Humans Realm · Palace of Quests",
+    return page(body + STATS_MODAL + MY_STATS_JS, title="Real Humans Realm Â· Palace of Quests",
                 wheel=4, banner=banner)
 
 
@@ -4962,36 +5277,60 @@ glance. The lotus is tier 6 and the bolt is tier 7.</p>
 <p><b>Handing in a battle.</b> Click the quest you are chasing, paste the ids of the battles
 that should count, and the site asks Lichess for your score itself. A battle only counts once
 however many times it is handed in.</p>
-<p><b>XP, and only XP, feeds the pass.</b> A small quest pays about a hundred, a ladder six
-hundred, a monument two thousand, at every tier, so an Inner Member walks the pass as fast as
-an Elder does. Tier buys bigger prizes, not faster XP.</p>
+<p><b>Seven clocks.</b> The seven cards of a tier run from a day to never: daily (midnight
+UTC), three days, weekly (Monday), monthly (the 1st), seasonal (the 1st of March, June,
+September and December), yearly (1 January) and permanent. When a window turns over its quest
+comes back with a slightly different number &mdash; a threshold moves about a fifth either
+way, and it is the same number for everyone until then. The permanent card is the room's own
+total, so it never moves and never expires. A league room plays one fixture a week, so its
+ladder starts at the weekly clock rather than the daily one.</p>
+<p><b>XP, and only XP, feeds the pass.</b> A daily pays 25 and a permanent a thousand, at
+every tier, so an Inner Member walks the pass as fast as an Elder does. Tier buys bigger
+prizes, not faster XP.</p>
 </details>
 <footer>Real Humans &middot; Palace of Quests &middot; points are the score Lichess shows</footer>
 """
 
 
 # --------------------------------------------------------------------------- the room page
+def _card_caption(q) -> str:
+    """What is written under a card: which clock it runs on, and how long is left on it.
+
+    The frame itself stays a painting. The caption is drawn by the stylesheet out of the card's
+    own attributes, which is also what lets the page keep it ticking.
+    """
+    name = q.get("period_name") or ""
+    ends = int(q.get("ends") or 0)
+    if not ends:
+        return name
+    return "%s \u00b7 %s" % (name, _short_left(ends - int(q.get("now") or 0)))
+
+
 def _quest_card(q) -> str:
     """One card: a painted frame from the sheet, used exactly as it is painted.
 
-    Nothing is written on it. The plainest frame is the biggest night and the last is the
-    monument, so the row reads easy to hard left to right; what a quest asks for is in the
-    overlay that opens when you press it.
+    Nothing is written on the frame. The plainest frame is the shortest clock and the last is
+    the permanent one, so the row reads easy to hard left to right; what a quest asks for is in
+    the overlay that opens when you press it, and which clock it runs on is in the line under
+    it.
     """
     prog = q["progress"]
     tier = int(q["tier"])
+    cap = _card_caption(q)
     mini = ('<button class="qmini" type=button data-claim="%s">Claim</button>' % q["key"]
             if prog["done"] and not q["claimed"] else "")
     return ("""<article class="qcard%(done)s" data-key="%(key)s" data-tier="%(tier)d"
   data-col="%(col)d" data-bits="%(bits)d" data-xp="%(xp)d" data-effort="%(effort)d"
   data-pct="%(pct)d" data-done="%(isdone)d" data-claimed="%(isclaimed)d"
+  data-period="%(period)s" data-ends="%(ends)d" data-cap="%(cap)s"
   style="--col:%(col)d;--row:%(row)d;--ink:%(ink)s"
-  tabindex="0" role="button" aria-label="%(name)s" title="%(name)s">
+  tabindex="0" role="button" aria-label="%(name)s, %(cap)s" title="%(name)s">
   %(mini)s
   <div class=flip><div class="face front"></div><div class="face back"></div></div>
 </article>""" % {"done": " done" if q["claimed"] else "", "key": q["key"], "tier": tier,
                  "col": int(q.get("col") or 0), "row": tier - 1, "mini": mini,
-                 "ink": TIER_STYLE[tier]["ink"],
+                 "ink": TIER_STYLE[tier]["ink"], "cap": esc(cap),
+                 "period": esc(q.get("period_name") or ""), "ends": int(q.get("ends") or 0),
                  "bits": q["bits"], "xp": q["xp"], "effort": q.get("effort") or 0,
                  "pct": prog["pct"], "isdone": 1 if prog["done"] else 0,
                  "isclaimed": 1 if q["claimed"] else 0, "name": esc(q["name"])})
@@ -5022,10 +5361,13 @@ def room_page(user, board, room_key, admin=False, banner="") -> str:
         for t in tiers)
     data = {"room": room_key, "name": room["name"], "tier": board["tier"],
             "plural": room["unit_plural"], "isAdmin": bool(admin),
+            "now": board["now"],
             "quests": [{"key": q["key"], "name": q["name"], "line": q["line"],
                         "bits": q["bits"], "xp": q["xp"], "tier": q["tier"],
                         "kind": q["kind"], "items": q["items"],
-                        "wiki": spec_wiki(q["key"]),
+                        "period": q["period"], "period_name": q["period_name"],
+                        "ends": q["ends"],
+                        "wiki": q.get("wiki"),
                         "note": q["progress"].get("note") or "",
                         "pct": q["progress"]["pct"], "have": q["progress"]["have"],
                         "need": q["progress"]["need"],
@@ -5051,7 +5393,7 @@ def room_page(user, board, room_key, admin=False, banner="") -> str:
             .replace("__ROWS__", _tier_rows(room))
             .replace("__DATA__", json_for_script(data))
             .replace("__JS__", ROOM_JS))
-    return page(body + STATS_MODAL + MY_STATS_JS, title="Real Humans Realm · %s" % room["name"],
+    return page(body + STATS_MODAL + MY_STATS_JS, title="Real Humans Realm Â· %s" % room["name"],
                 wheel=4, banner=banner)
 
 
@@ -5081,12 +5423,14 @@ __TEST__
     <p class=rhint>__BLURB__</p>__RULE__</div>
 </div>
 <div class=qstats>
-  <div><span>points</span><b>__POINTS__</b></div>
-  <div><span>__PLURAL__ with points</span><b>__COUNT__</b></div>
-  <div><span>best battle</span><b>__BEST__</b></div>
-  <div><span>longest run</span><b>__RUN__</b></div>
+  <div><span>points, ever</span><b>__POINTS__</b></div>
+  <div><span>__PLURAL__ with points, ever</span><b>__COUNT__</b></div>
+  <div><span>best battle, ever</span><b>__BEST__</b></div>
+  <div><span>longest run, ever</span><b>__RUN__</b></div>
   <div><span>battles on record</span><b>__BATTLES__</b></div>
 </div>
+<p class=qclocknote>Those five are the room's whole history. Every card below counts from the
+start of its own clock, so a daily is today and the permanent card is everything.</p>
 
 <div class=toolbar>
   <label>Tier <select id=fTier>__TierOpts__</select></label>
@@ -5106,7 +5450,8 @@ __TEST__
 <div class=qmask id=mask aria-hidden=true>
   <div class=qdlg role=dialog aria-modal=true id=dlg>
     <div class=qd-head><span class=qchip id=dlgChip></span>
-      <div class=spacer></div><button class="btn qd-x" type=button id=dlgX>&times;</button></div>
+      <div class=spacer></div><span class=qd-clock id=dlgClock></span>
+      <button class="btn qd-x" type=button id=dlgX>&times;</button></div>
     <h2 id=dlgName></h2>
     <div class=qreqwrap>
       <span class=qreqcap>what it takes</span>
@@ -5201,7 +5546,7 @@ function openQuest(key){
   OPEN = key;
   var card = document.querySelector('.qcard[data-key="' + key + '"]');
   if (card) $('dlg').style.setProperty('--ink', card.style.getPropertyValue('--ink'));
-  $('dlgChip').textContent = q.kind === 'mega' ? 'Monument' : ('Tier ' + q.tier);
+  $('dlgChip').textContent = 'Tier ' + q.tier + ' \u00b7 ' + q.period_name;
   $('dlgName').textContent = q.name;
   $('dlgLine').textContent = q.line;
   $('dlgWiki').innerHTML = q.wiki
@@ -5209,6 +5554,7 @@ function openQuest(key){
       esc(q.wiki.label) + '</a>'
     : '';
   $('dlgPay').innerHTML = payLine(q);
+  tickClock();
   $('dlgRes').innerHTML = '';
   $('dlgBusy').textContent = '';
   paintDialog();
@@ -5239,6 +5585,56 @@ function paintDialog(){
   form.hidden = false;
   box.hidden = !q.done;
   $('dlgClaim').textContent = 'Claim ' + money(q.bits) + ' BITS and ' + money(q.xp) + ' XP';
+}
+
+/* ---- the clocks ---------------------------------------------------------------------
+   Every card carries the epoch its window closes on, and the page was rendered on the server,
+   so the count ticks against the server's idea of now rather than the laptop's. */
+var SKEW = Date.now() - Number(ROOM.now || Date.now());
+function leftMs(ends){ return Number(ends) - (Date.now() - SKEW); }
+function pad2(n){ return (n < 10 ? '0' : '') + n; }
+
+function shortLeft(ms){
+  if (ms <= 0) return 'now';
+  var s = Math.floor(ms / 1000), d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600),
+      m = Math.floor(s % 3600 / 60), sec = s % 60;
+  if (d) return d + 'd ' + pad2(h) + 'h';
+  if (h) return h + 'h ' + pad2(m) + 'm';
+  return m + 'm ' + pad2(sec) + 's';
+}
+
+function longLeft(ms){
+  if (ms <= 0) return 'any moment now';
+  var s = Math.floor(ms / 1000), d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600),
+      m = Math.floor(s % 3600 / 60), sec = s % 60, out = [];
+  if (d) out.push(d + (d === 1 ? ' day' : ' days'));
+  if (d || h) out.push(h + (h === 1 ? ' hour' : ' hours'));
+  if (d || h || m) out.push(m + (m === 1 ? ' minute' : ' minutes'));
+  out.push(sec + (sec === 1 ? ' second' : ' seconds'));
+  return out.join(' ');
+}
+
+var RELOADED = false;
+function tickCaptions(){
+  var stale = false;
+  document.querySelectorAll('.qcard[data-ends]').forEach(function(c){
+    var ends = Number(c.getAttribute('data-ends'));
+    if (!ends) return;
+    var left = leftMs(ends);
+    if (left <= 0) stale = true;
+    var text = c.getAttribute('data-period') + ' \u00b7 ' + shortLeft(left);
+    if (c.getAttribute('data-cap') !== text) c.setAttribute('data-cap', text);
+  });
+  // midnight passes with the page open: the cards on it are last window's, so ask for this
+  // window's rather than leaving a wall of quests that can no longer be claimed
+  if (stale && !RELOADED) { RELOADED = true; setTimeout(function(){ location.reload(); }, 2500); }
+}
+
+function tickClock(){
+  var q = OPEN && Q[OPEN];
+  var el = $('dlgClock');
+  if (!q || !el) return;
+  el.textContent = q.ends ? 'New quest in ' + longLeft(leftMs(q.ends)) : 'Nothing replaces it';
 }
 
 /* ---- talking to the server --------------------------------------------------------- */
@@ -5289,7 +5685,7 @@ function absorb(board){
 async function checkIds(){
   var ids = $('dlgIds').value.trim();
   if (!ids) { $('dlgRes').innerHTML = '<div class=hint>Paste a battle id first.</div>'; return; }
-  $('dlgBusy').textContent = 'asking Lichess…';
+  $('dlgBusy').textContent = 'asking Lichessâ€¦';
   $('dlgCheck').disabled = true;
   try {
     var d = await post('/api/quests/submit', {ids: ids, room: ROOM.room, key: OPEN});
@@ -5363,6 +5759,8 @@ document.addEventListener('keydown', function(ev){
 });
 wire();
 listing();
+tickCaptions();
+setInterval(function(){ tickCaptions(); tickClock(); }, 1000);
 """
 
 
@@ -5464,7 +5862,7 @@ def pass_page(user, board, admin=False, banner="", view_tier=None) -> str:
             .replace("__DATA__", json_for_script({"pass": board["pass"], "xp": board["xp"],
                                                   "level": board["level"]}))
             .replace("__JS__", PASS_JS))
-    return page(body + STATS_MODAL + MY_STATS_JS, title="Real Humans Realm · XP Pass", wheel=4,
+    return page(body + STATS_MODAL + MY_STATS_JS, title="Real Humans Realm Â· XP Pass", wheel=4,
                 banner=banner)
 
 
@@ -5716,6 +6114,7 @@ body[data-w="4"]{--acc:#e6b768;--acc2:#8a5f22;--glow:rgba(230,183,104,.4);
 .qstats span{display:block;color:var(--muted);font-size:.62rem;letter-spacing:.1em;
   text-transform:uppercase}
 .qstats b{font-variant-numeric:tabular-nums}
+.qclocknote{margin:10px 2px 0;color:var(--muted);font-size:.78rem;line-height:1.5}
 
 .toolbar{display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin:0 0 8px;
   padding:12px 14px;border:1px solid var(--line);border-radius:14px;background:rgba(255,255,255,.02)}
@@ -5735,8 +6134,10 @@ body[data-w="4"]{--acc:#e6b768;--acc2:#8a5f22;--glow:rgba(230,183,104,.4);
 .tierrule{flex:1;height:1px;opacity:.4;
   background:linear-gradient(90deg,var(--ink),transparent)}
 /* seven to a row, so a tier reads across in one line: plain on the left, grand on the right */
-.cardgrid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:12px}
-@media(max-width:760px){.cardgrid{grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}}
+.cardgrid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:12px;
+  padding-bottom:20px}
+@media(max-width:760px){.cardgrid{grid-template-columns:repeat(4,minmax(0,1fr));
+  column-gap:10px;row-gap:32px}}
 
 /* ---- a quest card: one of the forty-nine painted frames, used exactly as it is painted ---- */
 .qcard{position:relative;aspect-ratio:1/1;cursor:pointer;perspective:900px;
@@ -5757,6 +6158,14 @@ body[data-w="4"]{--acc:#e6b768;--acc2:#8a5f22;--glow:rgba(230,183,104,.4);
 .face.back:after{content:'';position:absolute;inset:6%;border-radius:10px;
   border:1px solid var(--ink);opacity:.5;
   background:radial-gradient(ellipse at 50% 50%,rgba(0,0,0,.55),rgba(0,0,0,.12) 70%)}
+/* the clock under the frame: which window the card runs on, and what is left of it. The frame
+   itself stays a painting; this is drawn out of the card's own attribute so the page can keep
+   it ticking without rebuilding anything */
+.qcard:after{content:attr(data-cap);position:absolute;left:-4px;right:-4px;top:100%;
+  margin-top:7px;text-align:center;pointer-events:none;white-space:nowrap;
+  font-size:.55rem;letter-spacing:.13em;text-transform:uppercase;
+  color:var(--ink);opacity:.62;font-variant-numeric:tabular-nums}
+.qcard.done:after{opacity:.32}
 .qmini{position:absolute;top:10px;right:10px;z-index:3;padding:3px 9px;font-size:.7rem;
   font-weight:700;border-radius:8px;border:0;color:#241a05;letter-spacing:.04em;
   background:linear-gradient(180deg,#ffe9a8,#d8b25a);box-shadow:0 4px 12px -6px #000}
@@ -5806,6 +6215,8 @@ body[data-w="4"]{--acc:#e6b768;--acc2:#8a5f22;--glow:rgba(230,183,104,.4);
 .qwiki{display:inline-block;margin-top:8px;color:var(--ink);opacity:.9;font-size:.84rem;
   text-decoration:none;border-bottom:1px dotted var(--ink)}
 .qwiki:hover{opacity:1}
+.qd-clock{font-size:.7rem;letter-spacing:.04em;color:var(--ink);opacity:.82;
+  font-variant-numeric:tabular-nums;margin-right:12px;white-space:nowrap}
 .qd-row{display:flex;gap:10px;align-items:center;margin-top:8px;flex-wrap:wrap}
 textarea{width:100%;font:inherit;font-size:.9rem;background:#0b0a07;color:var(--ink);
   border:1px solid var(--line);border-radius:10px;padding:9px 11px;resize:vertical}
@@ -5946,7 +6357,7 @@ textarea{width:100%;font:inherit;font-size:.9rem;background:#0b0a07;color:var(--
 
 
 # --------------------------------------------------------------------------- app
-app = FastAPI(docs_url=None, redoc_url=None, title="Real Humans · Mystery BITS")
+app = FastAPI(docs_url=None, redoc_url=None, title="Real Humans Â· Mystery BITS")
 
 
 def current_user(request, db):
