@@ -14,10 +14,9 @@ Two worlds behind one door
 * /quests/{r}  one room, with its numbers, its quests, filters and the hand-in dialog
 * /quests/pass the pass, drawn as one long golden spine of forty medallions
 
-The palace is in testing: every page carries a notice saying so, and the admin has a
-button that empties everything the palace made. The admin can also walk the whole site
-as an ordinary player (POST /admin/view), which closes every admin route until they
-switch back.
+The palace is live: there is no test notice and no way to empty what it has made. The
+admin can walk the whole site as an ordinary player (POST /admin/view), which closes
+every admin route until they switch back.
 
 Three wheels
 ------------
@@ -2957,7 +2956,7 @@ def admin_page(rows, prizes, meta):
     <div class=lab>Or upload the workbook</div>
     <input type=file name=file accept=.xlsx style="margin:8px 0"><button>Upload and sync</button></form>
   <hr style="border:0;border-top:1px solid var(--line);margin:16px 0">
-  <div class=lab>Jackpot and testing</div>
+  <div class=lab>Jackpot and unlocking</div>
   <p class=hint style="margin:6px 0 10px">Wheel III pot: <b>%s BITS</b>. Every paid Wheel III
   spin adds 30,000 to it, whatever the wager was, and the winner takes all of it. Resetting it
   hands nothing to anybody. Unlocking every wheel is for your own account, so you can try
@@ -5363,27 +5362,6 @@ def quest_submit(db, user, ids, room=None, key=None) -> dict:
     return said
 
 
-def quest_reset(db) -> dict:
-    """Wipe everything the palace has produced, so testing starts from nothing.
-
-    BITS paid by quests leave the ledger, items they handed over leave the list, and the
-    battles go back to being just battles. Wheel spins are not touched.
-    """
-    counts = {"battles": db.query(QuestBattle).delete(),
-              "queue": db.query(CounterItem).delete(),
-              "alts": db.query(AltRequest).delete(),
-              "scores": db.query(QuestScore).delete(),
-              "claims": db.query(QuestClaim).delete(),
-              "xp": db.query(XpEvent).delete(),
-              "pass": db.query(PassClaim).delete(),
-              "bits": db.query(Ledger).filter(Ledger.reason == "quest").delete(),
-              "awards": db.query(Award).filter(Award.spin_id.is_(None)).delete(),
-              "fragments": db.query(Fragment).filter(Fragment.source == "quest").delete()}
-    meta_set(db, "quest_report", "")
-    db.commit()
-    return counts
-
-
 def quest_admin_card(db) -> str:
     """The admin's window on quests: import a battle, see what came in, who is climbing."""
     try:
@@ -5476,11 +5454,6 @@ def quest_admin_card(db) -> str:
       <a class=btn href="/quests/pass">XP Pass</a>
     </div>
   </form>
-  <form method=post action="/admin/quests/reset" style="margin-top:12px"
-    onsubmit="return confirm('Wipe every quest, claim, quest XP, quest BITS and quest item?')">
-    <button>Reset all quests (testing)</button>
-    <span class=hint>Empties the battles, the claims and the pass. Wheel spins are untouched.</span>
-  </form>
   <div class=lab style="margin-top:18px">Second accounts</div>
   <table style="margin-top:6px"><thead><tr><th>Player</th><th>Second account</th><th>State</th>
   <th>Asked</th><th></th></tr></thead><tbody>%s</tbody></table>%s
@@ -5568,11 +5541,6 @@ def accent_of(room_key) -> str:
     return "style=\"--acc:%s;--acc2:%s\"" % (one, two)
 
 
-TESTBAR = """<div class=testbar><div class=ttag>Testing</div><div class=tbody>
-<b>Nothing here is real yet.</b>
-<p>Quests are still being built. Do not claim anything you want to keep: every claim, every
-BITS and every point of XP is wiped the day the palace opens for real.</p></div></div>"""
-
 
 def top_bar(mark, user, pills="", links="", href="/"):
     """The corner of every page: the plain name goes to the realm, the coloured name goes to
@@ -5620,7 +5588,7 @@ __TOP__
   </a>
   <a class="portal" href="/quests">
     <img src="/art/portal-palace.webp" alt="The Palace of Quests">
-    <div class=ptxt><span class=plab>World II &middot; in testing</span>
+    <div class=ptxt><span class=plab>World II</span>
       <h2>Palace of Quests</h2>
       <p>Seven rooms, seven tiers and a long golden pass. Play the battles you already play,
       hand in the ids, and take what the rooms have piled up for you.</p>
@@ -5641,15 +5609,6 @@ __TOP__
 </div>
 <footer>Real Humans Realm &middot; two doors, more to come</footer>
 """
-
-
-def reset_form() -> str:
-    """Only while the palace is being tested: take everything it has made back out."""
-    return ("""<form class=resetform method=post action="/admin/quests/reset"
-  onsubmit="return confirm('Wipe every quest, claim, quest XP, quest BITS and quest item?')">
-  <button type=submit>Reset all quests (admin, testing)</button>
-  <span class=hint>Empties the battles, the claims, the pass and the quest BITS. Wheel
-  spins are untouched.</span></form>""")
 
 
 def palace_page(user, board, admin=False, banner="") -> str:
@@ -5679,8 +5638,7 @@ def palace_page(user, board, admin=False, banner="") -> str:
     body = (PALACE_PAGE
             .replace("__CSS__", PALACE_CSS)
             .replace("__TOP__", top_bar("Palace of Quests", user, pills, links, href="/quests"))
-            .replace("__TEST__", TESTBAR)
-            .replace("__TIER__", str(board["tier"]))
+                        .replace("__TIER__", str(board["tier"]))
             .replace("__TIERLINE__", esc(board["tier_long"]))
             .replace("__LEVEL__", str(board["level"]))
             .replace("__XP__", fmt(board["xp"]))
@@ -5697,7 +5655,6 @@ def palace_page(user, board, admin=False, banner="") -> str:
                      "%s battles on the books \u00b7 %s points"
                      % (fmt(sum(r["stats"]["battles"] for r in board["rooms"])),
                         fmt(sum(r["stats"]["points"] for r in board["rooms"]))))
-            .replace("__RESET__", (reset_form() if admin else ""))
             .replace("__ARTPASS__", art_url("portal-pass"))
             .replace("__ARTCNT__", art_url("portal-counter")))
     return page(body + STATS_MODAL + MY_STATS_JS, title="Real Humans Realm · Palace of Quests",
@@ -5706,8 +5663,6 @@ def palace_page(user, board, admin=False, banner="") -> str:
 
 PALACE_PAGE = """<style>__CSS__</style>
 __TOP__
-__TEST__
-__RESET__
 <div class=lobbyhead>
   <div>
     <div class=lab>Palace of Quests</div>
@@ -5907,8 +5862,7 @@ def counter_page(db, user, board, admin=False, banner="") -> str:
     body = (COUNTER_PAGE
             .replace("__CSS__", PALACE_CSS + COUNTER_CSS)
             .replace("__TOP__", top_bar("Palace of Quests", user, "", links, href="/quests"))
-            .replace("__TEST__", TESTBAR)
-            .replace("__HANDLE__", esc(user.lichess_id or "no account on file"))
+                        .replace("__HANDLE__", esc(user.lichess_id or "no account on file"))
             .replace("__ALTS__", esc(", ".join("@" + h for h in counted) if counted else "none"))
             .replace("__BATTLES__", fmt(booked))
             .replace("__SEASON__", fmt(summary["season"]["points"]))
@@ -5926,7 +5880,6 @@ def counter_page(db, user, board, admin=False, banner="") -> str:
 
 COUNTER_PAGE = """<style>__CSS__</style>
 __TOP__
-__TEST__
 <section class=cnthead>
   <div class=lab>Palace of Quests</div>
   <h1>The counting room</h1>
@@ -6275,8 +6228,7 @@ def room_page(user, board, room_key, admin=False, banner="") -> str:
             .replace("__CSS__", PALACE_CSS)
             .replace("__ACCENT__", accent_of(room_key))
             .replace("__TOP__", top_bar("Palace of Quests", user, "", links, href="/quests"))
-            .replace("__TEST__", TESTBAR)
-            .replace("__HERO__", hero_img(room_key))
+                        .replace("__HERO__", hero_img(room_key))
             .replace("__NAME__", esc(room["name"]))
             .replace("__BLURB__", esc(room["blurb"]))
             .replace("__RULE__", league_note(room_key))
@@ -6313,7 +6265,6 @@ def league_note(room_key) -> str:
 
 ROOM_PAGE = """<style>__CSS__</style>
 __TOP__
-__TEST__
 <div class=roomhero __ACCENT__>
   __HERO__
   <div class=rbody><span class=rlabel>Room</span><h1>__NAME__</h1>
@@ -6750,8 +6701,7 @@ def pass_page(user, board, admin=False, banner="", view_tier=None) -> str:
     body = (PASS_PAGE
             .replace("__CSS__", PALACE_CSS)
             .replace("__TOP__", top_bar("Palace of Quests", user, "", links, href="/quests"))
-            .replace("__TEST__", TESTBAR)
-            .replace("__LEVEL__", str(board["level"]))
+                        .replace("__LEVEL__", str(board["level"]))
             .replace("__LEVELS__", str(PASS_LEVELS))
             .replace("__XP__", fmt(board["xp"]))
             .replace("__TOTAL__", fmt(PASS_TOTAL))
@@ -6774,7 +6724,6 @@ def pass_page(user, board, admin=False, banner="", view_tier=None) -> str:
 
 PASS_PAGE = """<style>__CSS__</style>
 __TOP__
-__TEST__
 <div class=passhead>
   <div class=lab>XP pass</div>
   <h1>The golden pass</h1>
@@ -6948,17 +6897,6 @@ body[data-w="4"]{--acc:#e6b768;--acc2:#8a5f22;--glow:rgba(230,183,104,.4);
 .realmfoot{margin-top:22px}
 .realmfoot p{margin:6px 0 0;color:var(--muted)}
 
-/* ---- the testing notice -------------------------------------------------------- */
-.testbar{display:flex;gap:16px;align-items:flex-start;border:2px dashed #f2b14e;
-  border-radius:16px;padding:14px 18px;margin:0 0 20px;
-  background:repeating-linear-gradient(135deg,rgba(242,177,78,.12) 0 16px,
-  rgba(242,177,78,.04) 16px 32px)}
-.testbar .ttag{flex:none;border-radius:8px;background:#f2b14e;color:#20160a;font-weight:800;
-  font-size:.78rem;letter-spacing:.14em;text-transform:uppercase;padding:5px 9px;margin-top:4px}
-.testbar b{display:block;font-family:Georgia,serif;font-size:clamp(1.4rem,3vw,1.9rem);
-  line-height:1.22;color:#ffd79a;margin-bottom:4px}
-.testbar p{margin:0;color:#f0ddc2;font-size:.98rem;max-width:78ch}
-
 /* ---- the lobby ----------------------------------------------------------------- */
 .lobbyhead{display:flex;gap:24px;justify-content:space-between;align-items:flex-end;
   flex-wrap:wrap;margin:0 0 20px}
@@ -7009,9 +6947,6 @@ body[data-w="4"]{--acc:#e6b768;--acc2:#8a5f22;--glow:rgba(230,183,104,.4);
   color:var(--muted)}
 .bigportal .bgo{font-size:.9rem;color:var(--pacc)}
 
-.resetform{margin:0}
-.resetform button{border-color:rgba(248,113,113,.45);color:#fca5a5;padding:7px 12px;
-  font-size:.82rem}
 
 /* ---- a room ------------------------------------------------------------------- */
 .roomhero{margin:0 0 16px;border:1px solid var(--line);border-radius:18px;overflow:hidden;
@@ -8220,13 +8155,5 @@ def admin_quests_import(request: Request, ids: str = Form(""), room: str = Form(
         results = [{"ok": False, "note": "No battle ids in that box."}]
     meta_set(db, "quest_report", json.dumps({"at": utcnow().isoformat(), "results": results}))
     db.commit()
-    return RedirectResponse("/admin", status_code=303)
-
-
-@app.post("/admin/quests/reset")
-def admin_quests_reset(request: Request, db=Depends(get_db)):
-    if not admin_guard(request, db):
-        return Response("forbidden", status_code=403)
-    quest_reset(db)
     return RedirectResponse("/admin", status_code=303)
 
