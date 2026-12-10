@@ -70,11 +70,13 @@ Rules this file implements
                        points, runs of them, and a Fibonacci ladder. Nothing looks at a rating
                        or a win rate, so nothing can be sandbagged. A player enters a battle
                        id, Lichess is asked for the score, and claiming recomputes the lot
-* the XP pass        = 100 levels fed only by quest XP, paid by hand. A whole Booster every
-                       fourth level, a checkpoint pack every twenty-fifth, the whole shelf at
-                       the hundredth, and a whole pass is worth about what that tier has
-                       earned in total (70M at a Heavenly Guardian). The money is counted when
-                       the level is claimed, so a promotion in sight is worth waiting for
+* the XP pass        = 200 levels in two laps of a hundred, fed only by quest XP, paid by
+                       hand. A whole Booster every fourth level, a checkpoint every twenty-
+                       fifth, the whole shelf at the hundredth and the shelf and a spare at the
+                       two hundredth. A lap is worth about what that tier has earned in total,
+                       the second lap one rung up the shelf (70M and 183M at a Heavenly
+                       Guardian). The money is counted when the level is claimed, so a
+                       promotion in sight is worth waiting for
 * reload before the spin settles = the wager is gone, the sweep keeps it
 * admin              = the Lichess account in BS_ADMIN_LICHESS (CC_Prestiged)
 
@@ -1600,7 +1602,7 @@ padding:2px 0}
 .oddsbox summary::-webkit-details-marker{display:none}
 .oddsbox summary .lab{margin:0}
 .oddsbox summary .more{margin-left:auto;color:var(--acc);font-size:.84rem;white-space:nowrap}
-.oddsbox summary .more::after{content:'â–¾';display:inline-block;margin-left:6px;
+.oddsbox summary .more::after{content:'▾';display:inline-block;margin-left:6px;
 transition:.2s}
 .oddsbox[open] summary .more::after{transform:rotate(180deg)}
 .oddsbox ol{list-style:none;margin:14px 0 0;padding:0;
@@ -3386,7 +3388,7 @@ PERIODS = [
     {"key": "monthly", "name": "Monthly", "xp": 180, "base": 1450},
     {"key": "seasonal", "name": "Seasonal", "xp": 320, "base": 3600},
     {"key": "yearly", "name": "Yearly", "xp": 600, "base": 18500},
-    {"key": "perm", "name": "Permanent", "xp": 1000, "base": 30500},
+    {"key": "perm", "name": "Permanent", "xp": 1000, "base": 45000},
 ]
 PERIOD = {p["key"]: p for p in PERIODS}
 PERIOD_INDEX = {p["key"]: i for i, p in enumerate(PERIODS)}
@@ -3863,9 +3865,10 @@ PERIOD_ITEMS = {
                  6: {"frag_x5": 1}, 7: {"frag_x5": 2}},
     "yearly": {3: {"frag_x3": 1}, 4: {"frag_x5": 1}, 5: {"frag_x5": 2},
                6: {"bits_x2": 1, "frag_x10": 1}, 7: {"bits_x3": 1, "frag_x10": 2}},
-    "perm": {3: {"bits_x2": 1}, 4: {"bits_x3": 1},
-             5: {"bits_x5": 1, "frag_x10": 1}, 6: {"bits_x10": 1, "legacy_x2": 1},
-             7: {"bits_x10": 2, "legacy_x5": 1}},
+    "perm": {3: {"bits_x3": 1}, 4: {"bits_x5": 1},
+             5: {"bits_x10": 1, "frag_x20": 2}, 6: {"bits_x10": 1, "legacy_x5": 1,
+                                                    "frag_x20": 2},
+             7: {"bits_x10": 2, "legacy_x10": 1, "frag_x20": 3}},
 }
 
 # How much of a window's sessions each shape asks for, tier by tier. A count is a count of
@@ -4348,7 +4351,7 @@ def quest_progress(stats, spec) -> dict:
     if spec["kind"] == "mega":
         pct = int(min(100, min(100.0 * stats["points"] / max(1, spec["need_total"]),
                                100.0 * stats["count"] / max(1, spec["need_count"]))))
-        note = "%s / %s points Â· %s / %s %s" % (
+        note = "%s / %s points · %s / %s %s" % (
             "{:,}".format(stats["points"]), "{:,}".format(spec["need_total"]),
             stats["count"], spec["need_count"], spec["plural"])
         return {"have": pct, "need": 100, "pct": pct, "note": _clocked(spec, note),
@@ -4401,7 +4404,11 @@ def quest_progress(stats, spec) -> dict:
 # --------------------------------------------------------------------------------- the XP pass
 # Increments grow, so the first levels are a couple of quests and the last ones are months. The
 # good prizes sit at the expensive end, which is the point of the curve.
-PASS_LEVELS = 100
+# Two hundred levels: two laps of a hundred. The first lap is the pass as it was; the second is
+# the same curve again at three times the XP price, with a better consumable on every fourth
+# level and a bigger bundle at the end of it.
+PASS_LEVELS = 200
+PASS_LAP = 100                      # where the first lap ends and the second one starts
 
 
 def _round_to(x, step) -> int:
@@ -4428,7 +4435,7 @@ def _pass_shape(level) -> float:
     return 30.0 + 1.2 * (level - 1) ** 1.5
 
 
-_PASS_SHAPE = [_pass_shape(i) for i in range(1, PASS_LEVELS + 1)]
+_PASS_SHAPE = [_pass_shape(i) for i in range(1, PASS_LAP + 1)]
 _PASS_SHAPE_SUM = sum(_PASS_SHAPE)
 
 
@@ -4437,20 +4444,44 @@ def _pass_step(total) -> int:
                                        else (1_000 if total < 20_000_000 else 10_000))
 
 
+# How much higher the second lap climbs above the level that ended the first one. A hundredth
+# level hands the whole shelf over; the money must not fall on the level after it, so the second
+# lap opens at the hundredth level's own figure and ends twenty per cent above it.
+LAP2_LIFT = 0.2
+
+
 def _pass_ladder() -> dict:
     """The BITS each level pays at each tier, rounded, with the rounding pushed into the top
-    level so a whole pass adds up to exactly the tier's figure."""
+    level so a whole lap adds up to exactly the tier's figure."""
     out = {}
     for tier in range(1, 8):
         total = PASS_TIER_TOTAL[tier - 1]
         step = _pass_step(total)
         rows = [_round_to(total * share / _PASS_SHAPE_SUM, step) for share in _PASS_SHAPE]
         rows[-1] += total - sum(rows)
+        # Rounding to the step can drop a row below the one before it, and a later level never
+        # pays less than an earlier one: lift it back, then take the difference off the top of
+        # the ladder, working down and never pushing a row under its own predecessor.
+        for i in range(1, len(rows)):
+            rows[i] = max(rows[i], rows[i - 1])
+        excess = sum(rows) - total
+        i = len(rows) - 1
+        while excess > 0 and i > 0:
+            take = min(excess, rows[i] - rows[i - 1])
+            rows[i] -= take
+            excess -= take
+            i -= 1
+        top, span = rows[-1], PASS_LEVELS - PASS_LAP
+        for i in range(span):
+            rows.append(_round_to(top * (1 + LAP2_LIFT * (i + 1) / float(span)), step))
         out[tier] = rows
     return out
 
 
 PASS_BITS = _pass_ladder()
+# What the second lap is worth at each tier, worked out from the ladder rather than declared, so
+# the page and the payout can never drift apart.
+PASS_TIER_TOTAL_2 = [sum(rows[PASS_LAP:]) for rows in PASS_BITS.values()]
 
 
 def pass_bits(level, tier=1) -> int:
@@ -4464,26 +4495,44 @@ def pass_total(tier=1) -> int:
 
 # Every fourth level hands over a whole Booster, or a fistful of fragments of the biggest one.
 # Every twenty-fifth is a pack: two or three whole Boosters and a pile of x20 fragments. The
-# hundredth is the whole shelf.
+# hundredth is the whole shelf, and the two hundredth is the whole shelf again with the two best
+# bottles doubled.
 FINAL_BUNDLE = {"bits_x2": 1, "bits_x3": 1, "bits_x5": 1, "bits_x10": 1,
                 "legacy_x2": 1, "legacy_x3": 1, "legacy_x5": 1, "legacy_x10": 1}
+FINAL_BUNDLE_2 = {"bits_x2": 1, "bits_x3": 1, "bits_x5": 1, "bits_x10": 2,
+                  "legacy_x2": 1, "legacy_x3": 1, "legacy_x5": 1, "legacy_x10": 2}
 PASS_PACKS = {25: {"bits_x2": 1, "bits_x3": 1, "frag_x20": 2},
               50: {"bits_x5": 1, "bits_x3": 1, "legacy_x3": 1, "frag_x20": 3},
               75: {"bits_x10": 1, "bits_x5": 1, "legacy_x5": 1, "frag_x20": 4},
-              PASS_LEVELS: dict(FINAL_BUNDLE, frag_x20=5)}
+              PASS_LAP: dict(FINAL_BUNDLE, frag_x20=5),
+              # the second lap's checkpoints, each a step up on the one a hundred levels before
+              125: {"bits_x3": 1, "bits_x5": 1, "frag_x20": 3},
+              150: {"bits_x10": 1, "bits_x5": 1, "legacy_x5": 1, "frag_x20": 4},
+              175: {"bits_x10": 1, "legacy_x10": 1, "frag_x20": 5},
+              PASS_LEVELS: dict(FINAL_BUNDLE_2, frag_x20=8)}
 
 # The rotation the every-fourth levels walk through: a whole Booster each time, with a stack of
 # x20 fragments thrown in often enough to be a small surprise.
 PASS_SMALL = ["bits_x2", "frag_x20", "bits_x2", "bits_x3", "legacy_x2", "frag_x20",
               "bits_x3", "bits_x5", "legacy_x3", "frag_x20", "bits_x5", "bits_x10",
               "legacy_x5", "frag_x20", "bits_x10", "legacy_x10"]
+# The second lap walks the same rotation one rung up the shelf: a spare x2 becomes an x3, an x5
+# becomes an x10, and the two that are already at the top are handed over in pairs instead.
+_NEXT_RUNG = {"bits_x2": "bits_x3", "bits_x3": "bits_x5", "bits_x5": "bits_x10",
+              "bits_x10": "bits_x10", "legacy_x2": "legacy_x3", "legacy_x3": "legacy_x5",
+              "legacy_x5": "legacy_x10", "legacy_x10": "legacy_x10", "frag_x20": "frag_x20"}
+PASS_SMALL_2 = [_NEXT_RUNG[k] for k in PASS_SMALL]
 
 
 def _pass_small(level) -> dict:
-    key = PASS_SMALL[(level // 4 - 1) % len(PASS_SMALL)]
+    lap2 = level > PASS_LAP
+    rot = PASS_SMALL_2 if lap2 else PASS_SMALL
+    key = rot[(level // 4 - 1) % len(rot)]
     qty = 1 if level <= 40 else (2 if level <= 80 else 3)
+    if lap2:
+        qty += 1                               # and one more of it than the first lap gave
     if key == "frag_x20":
-        qty = min(2, qty)                      # x20 fragments are worth more than a spare x2
+        qty = min(2 + (1 if lap2 else 0), qty)  # x20 fragments are worth more than a spare x2
     return {key: qty}
 
 
@@ -4494,7 +4543,8 @@ def _pass_rows() -> list:
         items, note = {}, ""
         if level in PASS_PACKS:
             items = dict(PASS_PACKS[level])
-            note = "the last bundle" if level == PASS_LEVELS else "a pack"
+            note = ("the last bundle" if level == PASS_LEVELS
+                    else ("a bundle" if level == PASS_LAP else "a pack"))
         elif level % 4 == 0:
             items, note = _pass_small(level), "a fragment"
         out.append({"level": level, "need": pass_need(level), "at": at,
@@ -5117,7 +5167,7 @@ BITS and every point of XP is wiped the day the palace opens for real.</p></div>
 
 def top_bar(mark, user, pills="", links="", href="/"):
     """The corner of every page: the plain name goes to the realm, the coloured name goes to
-    whatever the page below belongs to â€” a wheel, the palace, the pass."""
+    whatever the page below belongs to — a wheel, the palace, the pass."""
     label = ""
     if mark:
         label = (' &middot; <a class="brand mk" href="%s" title="%s"><b>%s</b></a>'
@@ -5231,7 +5281,7 @@ def palace_page(user, board, admin=False, banner="") -> str:
                      if board["pass_open"] else "nothing open yet")
             .replace("__PASSTOTAL__", fmt(pass_total(board["tier"])))
             .replace("__RESET__", (reset_form() if admin else "")))
-    return page(body + STATS_MODAL + MY_STATS_JS, title="Real Humans Realm Â· Palace of Quests",
+    return page(body + STATS_MODAL + MY_STATS_JS, title="Real Humans Realm · Palace of Quests",
                 wheel=4, banner=banner)
 
 
@@ -5258,8 +5308,9 @@ __RESET__
   <div class=passart><span>XP</span><span>PASS</span></div>
   <div class=rbody><span class=rlabel>__PASSOPEN__ &middot; __PASSTOTAL__ at your tier</span>
     <h3>The golden pass</h3>
-    <p>A hundred levels, claimed by hand, fed only by quest XP. A whole Booster every fourth
-    level, a pack every twenty-fifth, and the whole shelf at the hundredth.</p>
+    <p>Two hundred levels in two laps, claimed by hand, fed only by quest XP. A whole Booster
+    every fourth level, a pack every twenty-fifth, the whole shelf at the hundredth and a bigger
+    one at the two hundredth.</p>
     <span class=rgo>Climb it &rarr;</span></div>
 </a>
 
@@ -5393,7 +5444,7 @@ def room_page(user, board, room_key, admin=False, banner="") -> str:
             .replace("__ROWS__", _tier_rows(room))
             .replace("__DATA__", json_for_script(data))
             .replace("__JS__", ROOM_JS))
-    return page(body + STATS_MODAL + MY_STATS_JS, title="Real Humans Realm Â· %s" % room["name"],
+    return page(body + STATS_MODAL + MY_STATS_JS, title="Real Humans Realm · %s" % room["name"],
                 wheel=4, banner=banner)
 
 
@@ -5603,15 +5654,14 @@ function shortLeft(ms){
   return m + 'm ' + pad2(sec) + 's';
 }
 
-function longLeft(ms){
-  if (ms <= 0) return 'any moment now';
+function pad3(n){ n = String(n); while (n.length < 3) n = '0' + n; return n; }
+
+/* days:hours:minutes:seconds, and the days never lose a digit: 003:11:12:03 */
+function clockLeft(ms){
+  if (ms <= 0) return '000:00:00:00';
   var s = Math.floor(ms / 1000), d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600),
-      m = Math.floor(s % 3600 / 60), sec = s % 60, out = [];
-  if (d) out.push(d + (d === 1 ? ' day' : ' days'));
-  if (d || h) out.push(h + (h === 1 ? ' hour' : ' hours'));
-  if (d || h || m) out.push(m + (m === 1 ? ' minute' : ' minutes'));
-  out.push(sec + (sec === 1 ? ' second' : ' seconds'));
-  return out.join(' ');
+      m = Math.floor(s % 3600 / 60), sec = s % 60;
+  return pad3(d) + ':' + pad2(h) + ':' + pad2(m) + ':' + pad2(sec);
 }
 
 var RELOADED = false;
@@ -5634,7 +5684,7 @@ function tickClock(){
   var q = OPEN && Q[OPEN];
   var el = $('dlgClock');
   if (!q || !el) return;
-  el.textContent = q.ends ? 'New quest in ' + longLeft(leftMs(q.ends)) : 'Nothing replaces it';
+  el.textContent = q.ends ? 'New quest in ' + clockLeft(leftMs(q.ends)) : 'Nothing replaces it';
 }
 
 /* ---- talking to the server --------------------------------------------------------- */
@@ -5685,7 +5735,7 @@ function absorb(board){
 async function checkIds(){
   var ids = $('dlgIds').value.trim();
   if (!ids) { $('dlgRes').innerHTML = '<div class=hint>Paste a battle id first.</div>'; return; }
-  $('dlgBusy').textContent = 'asking Lichessâ€¦';
+  $('dlgBusy').textContent = 'asking Lichess…';
   $('dlgCheck').disabled = true;
   try {
     var d = await post('/api/quests/submit', {ids: ids, room: ROOM.room, key: OPEN});
@@ -5793,17 +5843,23 @@ def pass_page(user, board, admin=False, banner="", view_tier=None) -> str:
         state = "taken" if row["claimed"] else ("open" if row["open"] else "locked")
         if level == nxt:
             state += " next"
-        if level == PASS_LEVELS:
+        if level in (PASS_LAP, PASS_LEVELS):
             state += " final"
         elif level in PASS_PACKS:
             state += " pack"
         elif level % 4 == 0:
             state += " small"
+        if level == PASS_LAP + 1:
+            rows.append('<div class=lapline><b>Lap two</b><span>the second hundred \u00b7 every '
+                        'level from here costs more XP and hands over more</span></div>')
         items = "".join('<span class=pi><i>%s</i>&times;%d</span>' % (i["emoji"], i["qty"])
                         for i in row["items"])
         kind = "plain"
         tag = ""
         if level == PASS_LEVELS:
+            kind = "final"
+            tag = '<span class="ptag gold">the whole shelf, and then some</span>'
+        elif level == PASS_LAP:
             kind = "final"
             tag = '<span class="ptag gold">the whole shelf</span>'
         elif level in PASS_PACKS:
@@ -5832,15 +5888,18 @@ def pass_page(user, board, admin=False, banner="", view_tier=None) -> str:
     pct = (100 if not board["next"] else
            max(0, min(100, 100.0 * (board["xp"] - pct_from) / max(1, pct_to - pct_from))))
     mine_total = pass_total(tier)
+    lap2 = PASS_TIER_TOTAL_2[tier - 1]
     if tier < 7:
         above = pass_total(tier + 1)
-        mult = ('<b>A whole pass at tier %d is worth about %s BITS.</b> At tier %d it is about '
-                '%s. The money is counted when you claim, so if a promotion is within reach it '
-                'is worth leaving these levels sitting here until it lands.'
-                % (tier, fmt(mine_total), tier + 1, fmt(above)))
+        mult = ('<b>Both laps at tier %d are worth about %s BITS</b> &mdash; %s of it in the '
+                'second hundred. At tier %d the two laps are about %s. The money is counted when '
+                'you claim, so if a promotion is within reach it is worth leaving these levels '
+                'sitting here until it lands.'
+                % (tier, fmt(mine_total), fmt(lap2), tier + 1, fmt(above)))
     else:
-        mult = ('<b>A whole pass at tier 7 is worth about %s BITS</b>, the top of the ladder, so '
-                'nothing is waiting above this one.' % fmt(mine_total))
+        mult = ('<b>Both laps at tier 7 are worth about %s BITS</b> &mdash; %s of it in the '
+                'second hundred. That is the top of the ladder, so nothing is waiting above this '
+                'one.' % (fmt(mine_total), fmt(lap2)))
     body = (PASS_PAGE
             .replace("__CSS__", PALACE_CSS)
             .replace("__TOP__", top_bar("Palace of Quests", user, "", links, href="/quests"))
@@ -5862,7 +5921,7 @@ def pass_page(user, board, admin=False, banner="", view_tier=None) -> str:
             .replace("__DATA__", json_for_script({"pass": board["pass"], "xp": board["xp"],
                                                   "level": board["level"]}))
             .replace("__JS__", PASS_JS))
-    return page(body + STATS_MODAL + MY_STATS_JS, title="Real Humans Realm Â· XP Pass", wheel=4,
+    return page(body + STATS_MODAL + MY_STATS_JS, title="Real Humans Realm · XP Pass", wheel=4,
                 banner=banner)
 
 
@@ -5872,10 +5931,12 @@ __TEST__
 <div class=passhead>
   <div class=lab>XP pass</div>
   <h1>The golden pass</h1>
-  <p class="rhint centre">__LEVELS__ levels, fed only by quest XP, claimed by hand, and nothing
-  expires. Every fourth level hands over a whole Booster, every twenty-fifth is a checkpoint pack,
-  and the hundredth is the whole shelf at once. Hover any level to see exactly what it holds. The
-  levels past the end are already being written.</p>
+  <p class="rhint centre">__LEVELS__ levels in two laps of a hundred, fed only by quest XP,
+  claimed by hand, and nothing expires. Every fourth level hands over a whole Booster, every
+  twenty-fifth is a checkpoint pack, the hundredth is the whole shelf at once and the two
+  hundredth is the shelf and a spare of each of the two best bottles. The second lap is the same
+  curve at a steeper price: it pays about what the hundredth level paid, on every level, and ends
+  a fifth above it. Hover any level to see exactly what it holds.</p>
   <div class=passsum>
     <div><b id=pLevel>__LEVEL__</b><span>level</span></div>
     <div><b id=pXp>__XP__</b><span>XP of __TOTAL__</span></div>
@@ -5888,9 +5949,10 @@ __TEST__
 <div class=passmult>__MULT__</div>
 
 <div class=pass id=passList>__ROWS__</div>
-<div class=passend>More levels are being cut. When they are ready they will stand here, under
-  the last bundle.</div>
-<footer>Real Humans &middot; XP Pass &middot; __TOTAL__ XP from level 1 to __LEVELS__</footer>
+<div class=passend>That is the last of it: two laps of a hundred, a bundle at the end of each,
+  and nothing beyond the two hundredth level.</div>
+<footer>Real Humans &middot; XP Pass &middot; __TOTAL__ XP from level 1 to __LEVELS__ &middot;
+  two laps of a hundred</footer>
 <div class=qtoast off id=qtoast></div>
 <div class=ptip id=ptip aria-hidden=true></div>
 <script>var PASS = __DATA__;</script>
@@ -6351,13 +6413,19 @@ textarea{width:100%;font:inherit;font-size:.9rem;background:#0b0a07;color:var(--
 @media (prefers-reduced-motion: reduce){
   .plevel.next .pdot,.plevel.next .pcard{animation:none}
 }
+.lapline{position:relative;display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;
+  justify-content:center;margin:26px 0 10px;padding:10px 12px;border-top:1px solid #3a3222;
+  border-bottom:1px solid #3a3222;text-align:center}
+.lapline b{font-size:.68rem;letter-spacing:.22em;text-transform:uppercase;color:#f7dc8a;
+  font-weight:600}
+.lapline span{font-size:.78rem;color:var(--muted)}
 .passend{max-width:620px;margin:26px auto 34px;text-align:center;color:var(--muted);
   font-size:.86rem;border-top:1px dashed #3a3222;padding-top:18px}
 """
 
 
 # --------------------------------------------------------------------------- app
-app = FastAPI(docs_url=None, redoc_url=None, title="Real Humans Â· Mystery BITS")
+app = FastAPI(docs_url=None, redoc_url=None, title="Real Humans · Mystery BITS")
 
 
 def current_user(request, db):
