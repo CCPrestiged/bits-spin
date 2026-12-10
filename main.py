@@ -5498,10 +5498,12 @@ def quest_admin_card(db) -> str:
 
 
 # ------------------------------------------------------------------------------------- artwork
-# Nine pictures, hosted: the seven rooms and the two doors, as they were uploaded. A room hero is
-# 1200 CSS px wide and a laptop asks for 2400 device px, so the rooms carry a second candidate -
-# our own 2400 px cut of the same painting - and the browser takes it on a dense screen. The card
-# sheet is the only picture still kept here, because it is small and nobody else has it.
+# Eleven pictures, all hosted: the seven rooms and the four doors, as they were uploaded. A room
+# hero is 1200 CSS px wide and a laptop asks for 2400 device px, so the rooms carry a second
+# candidate - our own 2400 px cut of the same painting - and the browser takes it on a dense
+# screen. The card sheet is the only picture still kept here, because it is small and nobody else
+# has it. A picture that is added to static/art/ but never pushed to the repo 404s on the live
+# site, which is how the two palace doors broke; anything new goes on file.garden instead.
 ART_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "art")
 ART_BASE = env("BS_ART_BASE", "").rstrip("/")
 ART_URLS = {
@@ -5514,6 +5516,8 @@ ART_URLS = {
     "room-frcc": "https://file.garden/aXyAIaNEvBOU0EBr/FRC%20Fortress.png",
     "portal-palace": "https://file.garden/aXyAIaNEvBOU0EBr/Palace%20of%20Quests.png",
     "portal-wheel": "https://file.garden/aXyAIaNEvBOU0EBr/Mystery%20BITS%20Wheel.png",
+    "portal-pass": "https://file.garden/aXyAIaNEvBOU0EBr/XP%20Pass.png",
+    "portal-counter": "https://file.garden/aXyAIaNEvBOU0EBr/Battle%20Counter.png",
 }
 ART_WIDE = 2400          # the width of our own cut of a room, in the sprite folder
 
@@ -5693,7 +5697,9 @@ def palace_page(user, board, admin=False, banner="") -> str:
                      "%s battles on the books \u00b7 %s points"
                      % (fmt(sum(r["stats"]["battles"] for r in board["rooms"])),
                         fmt(sum(r["stats"]["points"] for r in board["rooms"]))))
-            .replace("__RESET__", (reset_form() if admin else "")))
+            .replace("__RESET__", (reset_form() if admin else ""))
+            .replace("__ARTPASS__", art_url("portal-pass"))
+            .replace("__ARTCNT__", art_url("portal-counter")))
     return page(body + STATS_MODAL + MY_STATS_JS, title="Real Humans Realm · Palace of Quests",
                 wheel=4, banner=banner)
 
@@ -5719,7 +5725,7 @@ __RESET__
 
 <div class=bigportals>
   <a class="bigportal" href="/quests/pass" style="--pacc:#f2c14e">
-    __PASSDOT__<img src="/art/portal-pass.webp" alt="" loading=lazy>
+    __PASSDOT__<img src="__ARTPASS__" alt="" loading=lazy>
     <div class=btxt><span class=blab>__PASSOPEN__ &middot; __PASSTOTAL__ at your tier</span>
       <h3>The golden pass</h3>
       <p>Two hundred levels in two laps, claimed by hand, fed only by quest XP. A whole Booster
@@ -5728,7 +5734,7 @@ __RESET__
       <span class=bgo>Climb it &rarr;</span></div>
   </a>
   <a class="bigportal" href="/quests/counter" style="--pacc:#8fd3e8">
-    __CNTDOT__<img src="/art/portal-counter.webp" alt="" loading=lazy>
+    __CNTDOT__<img src="__ARTCNT__" alt="" loading=lazy>
     <div class=btxt><span class=blab>__COUNTLINE__</span>
       <h3>The counting room</h3>
       <p>One button and your own Lichess record is walked for Real Humans team battles. Every score
