@@ -4632,6 +4632,35 @@ class PassClaim(Base):
     at = Column(DateTime(timezone=True), default=utcnow)
 
 
+# The battle counter's queue. A press of the button rebuilds this from the player's own Lichess
+# history, so a battle already on the books never enters it and two presses can never record the
+# same battle twice.
+class CounterItem(Base):
+    __tablename__ = "counter_queue"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True)
+    battle_id = Column(String(8), index=True)
+    name = Column(String(120), default="")
+    at = Column(DateTime(timezone=True))
+    state = Column(String(10), default="pending")     # pending / done / skipped
+    note = Column(String(200), default="")
+    added_at = Column(DateTime(timezone=True), default=utcnow)
+
+
+# A second account is only counted once the admin has said it is the same person. Until then it is
+# a row here and nothing else: the counter reads approved handles and ignores the rest.
+class AltRequest(Base):
+    __tablename__ = "alt_requests"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True)
+    handle = Column(String(64))
+    state = Column(String(10), default="pending")     # pending / approved / denied
+    note = Column(String(240), default="")
+    asked_at = Column(DateTime(timezone=True), default=utcnow)
+    decided_at = Column(DateTime(timezone=True))
+    decided_by = Column(Integer, default=0)
+
+
 # --------------------------------------------------------------------------------- reading
 def quest_tier_of(db, user) -> int:
     """The tier from the bank's hierarchical title, not from anything the site stores."""
@@ -4837,6 +4866,14 @@ def lichess_json(path, timeout=25):
         return json.loads(r.read().decode("utf-8"))
 
 
+def lichess_text(path, timeout=60):
+    """The same call, for the endpoints that answer with one JSON object per line."""
+    req = urllib.request.Request(LICHESS_API + path,
+                                 headers={"User-Agent": "Real Humans quests (site)"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode("utf-8", "replace")
+
+
 def fetch_battle(tid, get=None, pause=0.0) -> dict:
     """One battle from Lichess: its name, its card, where our team finished, and every score."""
     get = get or lichess_json
@@ -4886,10 +4923,18 @@ def fetch_battle(tid, get=None, pause=0.0) -> dict:
             "moved": league_move(meta.get("description"), division, rank) if division else 0}
 
 
-def import_battle(db, tid, room=None, by=0, get=None, pause=0.0) -> dict:
+def import_battle(db, tid, room=None, by=0, get=None, pause=0.0, also=None) -> dict:
     """Store one battle and every score in it. Safe to run twice: the second run refreshes."""
     data = fetch_battle(tid, get=get, pause=pause)
-    room_key = room or data["room"]
+    return _store_battle(db, data, room or data["room"], by=by, also=also)
+
+
+def _store_battle(db, data, room_key, by=0, also=None) -> dict:
+    """One fetched battle into the tables, every score with it, plus any vouched-for alt.
+
+    `also` is {handle: user_id} for accounts the admin has approved as somebody's second
+    account. They are not rows in `users`, so the roster slot is credited to the owner by hand.
+    """
     if room_key not in QUEST_ROOM:
         raise Refused("%r is not one of the seven rooms, so I cannot place it."
                       % (data["name"] or data["id"]))
@@ -4904,11 +4949,9 @@ def import_battle(db, tid, room=None, by=0, get=None, pause=0.0) -> dict:
     battle.division, battle.moved = data["division"], data["moved"]
     users = {name_key(u.lichess_id): u.id for u in db.query(User).all()}
     matched, added = 0, 0
-    for who in data["roster"]:
-        uid = users.get(name_key(who["id"]))
-        if not uid:
-            continue
-        matched += 1
+
+    def score_row(uid, who):
+        nonlocal added
         row = db.execute(select(QuestScore).where(QuestScore.battle_id == data["id"],
                                                   QuestScore.user_id == uid)).scalars().first()
         if row:
@@ -4920,11 +4963,284 @@ def import_battle(db, tid, room=None, by=0, get=None, pause=0.0) -> dict:
                               day=data["day"], at=data["at"], points=who["score"],
                               place=who["place"], arena=who["arena"]))
             added += 1
+
+    for who in data["roster"]:
+        uid = users.get(name_key(who["id"]))
+        if not uid:
+            continue
+        matched += 1
+        score_row(uid, who)
+    # a second account the admin has vouched for, credited to the person who owns it
+    for handle, uid in (also or {}).items():
+        hits = [w for w in data["roster"] if name_key(w["id"]) == name_key(handle)]
+        if not hits:
+            continue
+        best = max(hits, key=lambda w: (w["score"], -w["place"]))
+        matched += 1
+        score_row(uid, best)
     db.commit()
     return {"id": data["id"], "name": data["name"], "room": room_key, "day": data["day"],
             "players": data["players"], "total": data["total"], "matched": matched,
             "new": added, "rank": data["rank"], "teams": data["teams"],
             "division": data["division"], "moved": data["moved"]}
+
+
+# ------------------------------------------------------------------------- the battle counter
+# One press, one player, their own history: the site asks Lichess which tournaments that account
+# played, keeps the ones that were Real Humans team battles, and files a score for each. Two
+# Lichess calls per battle, so a press looks at a handful of them and the page asks for another
+# press if there is more. The queue is rebuilt from the feed every time, which is what stops a
+# second sync from adding old battles: anything already scored never enters it.
+COUNTER_BUDGET = 8            # battles one press will look at
+COUNTER_MAX = 400             # the queue is capped, newest first, so a press stays quick
+
+
+def alt_handles(db, user) -> list:
+    """The account on the player's file, then every second account the admin has vouched for."""
+    out = [name_key(user.lichess_id)] if user.lichess_id else []
+    rows = db.execute(select(AltRequest.handle)
+                      .where(AltRequest.user_id == user.id,
+                             AltRequest.state == "approved").order_by(AltRequest.handle)).scalars()
+    for handle in rows:
+        key = name_key(handle)
+        if key and key not in out:
+            out.append(key)
+    return out
+
+
+def alt_map(db, user) -> dict:
+    """Only the second accounts: the main one is already a row in `users`."""
+    main = name_key(user.lichess_id)
+    return {h: user.id for h in alt_handles(db, user) if h != main}
+
+
+def alt_requests(db, user_id=None) -> list:
+    q = select(AltRequest).order_by(AltRequest.asked_at.desc())
+    if user_id is not None:
+        q = q.where(AltRequest.user_id == user_id)
+    return db.execute(q).scalars().all()
+
+
+def counter_ask_alt(db, user, handle) -> dict:
+    """A player asks for a second account to be counted. The admin decides, not the player."""
+    handle = str(handle or "").strip().lstrip("@")
+    if not re.match(r"^[A-Za-z0-9_-]{2,30}$", handle):
+        raise Refused("That is not a Lichess username.")
+    key = name_key(handle)
+    if key == name_key(user.lichess_id):
+        raise Refused("That is the account already on your file.")
+    owner = db.execute(select(User).where(func.lower(User.lichess_id) == key)).scalars().first()
+    if owner and owner.id != user.id:
+        raise Refused("That account is another member's. Only the admin can merge two members.")
+    row = db.execute(select(AltRequest).where(AltRequest.user_id == user.id,
+                                              func.lower(AltRequest.handle) == key)
+                     ).scalars().first()
+    if row and row.state == "approved":
+        raise Refused("The admin has already counted that one for you.")
+    if row and row.state == "pending":
+        raise Refused("That request is already with the admin.")
+    if row:
+        row.state, row.note, row.asked_at, row.decided_at = "pending", "", utcnow(), None
+    else:
+        db.add(AltRequest(user_id=user.id, handle=handle))
+    db.commit()
+    return {"handle": handle, "state": "pending"}
+
+
+def counter_decide(db, admin, rid, action, note="") -> dict:
+    """Approve, deny, or take back an approval."""
+    row = db.get(AltRequest, int(rid or 0))
+    if not row:
+        raise Refused("There is no such request.")
+    if action == "approve":
+        if row.state == "approved":
+            raise Refused("That one is already counted.")
+        row.state = "approved"
+    elif action == "deny":
+        if row.state == "denied":
+            raise Refused("That one is already denied.")
+        row.state = "denied"
+    elif action == "revoke":
+        if row.state != "approved":
+            raise Refused("That one is not approved, so there is nothing to take back.")
+        row.state = "denied"
+    else:
+        raise Refused("Approve, deny or revoke.")
+    row.note = str(note or "")[:240]
+    row.decided_at = utcnow()
+    row.decided_by = int(getattr(admin, "id", 0) or 0)
+    db.commit()
+    return {"id": row.id, "handle": row.handle, "state": row.state}
+
+
+def _feed_when(value):
+    if isinstance(value, (int, float)):
+        return dt.datetime.fromtimestamp(float(value) / 1000, dt.timezone.utc)
+    if isinstance(value, str) and value:
+        try:
+            return _aware(dt.datetime.fromisoformat(value.replace("Z", "+00:00")))
+        except ValueError:
+            return None
+    return None
+
+
+def _ours(teams) -> bool:
+    """Was Real Humans one of the teams in this team battle, according to the feed line?"""
+    if isinstance(teams, dict):
+        teams = list(teams)
+    for team in teams or []:
+        bits = ([str(team.get("id") or ""), str(team.get("name") or "")]
+                if isinstance(team, dict) else [str(team)])
+        for bit in bits:
+            # "real-humans", "Real Humans" and "REAL_HUMANS" are one team
+            low = name_key(bit).replace(" ", "-").replace("_", "-")
+            if low == QUEST_TEAM or QUEST_TEAM in low or "real-humans" in low:
+                return True
+    return False
+
+
+def _feed_battles(text) -> list:
+    """The Real Humans team battles in a tournament history, newest first.
+
+    The feed is one JSON object per line: `{"tournament": {...}, "score": n, "rank": n}`. Only
+    the team battles we were in are kept — everything else on the account's record is somebody
+    else's arena and has no room to be filed in.
+    """
+    out, seen = [], set()
+    for line in str(text or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        tour = data.get("tournament") if isinstance(data.get("tournament"), dict) else {}
+        team = tour.get("teamBattle") or data.get("teamBattle") or {}
+        if not isinstance(team, dict) or not _ours(team.get("teams")):
+            continue
+        tid = str(tour.get("id") or data.get("id") or "")
+        if len(tid) != 8 or not tid.isalnum() or tid in seen:
+            continue
+        seen.add(tid)
+        when = _feed_when(tour.get("startsAt"))
+        out.append({"id": tid,
+                    "name": str(tour.get("fullName") or tour.get("name") or "")[:120],
+                    "at": when})
+    out.sort(key=lambda row: (row["at"] is not None, row["at"]), reverse=True)
+    return out
+
+
+def counter_queue(db, user) -> list:
+    return db.execute(select(CounterItem)
+                      .where(CounterItem.user_id == user.id, CounterItem.state == "pending")
+                      .order_by(CounterItem.at.desc())).scalars().all()
+
+
+def counter_refresh(db, user, feed=None, now=None) -> dict:
+    """Rebuild the queue from every account that counts as this player.
+
+    Every handle is walked, not just the one on the file: a second account the admin has approved
+    brings its own history with it, and a battle only that account played still belongs to the
+    person who owns it. Old battles never come back into the queue once they are on the books.
+    """
+    handles = alt_handles(db, user)
+    if not handles:
+        raise Refused("There is no Lichess account on your file to count.")
+    found, seen = [], set()
+    for i, handle in enumerate(handles):
+        if isinstance(feed, dict):
+            text = feed.get(handle, feed.get("*", ""))
+        elif isinstance(feed, str):
+            text = feed if i == 0 else ""
+        else:
+            text = lichess_text("/user/%s/tournament/played" % urllib.parse.quote(handle))
+        for row in _feed_battles(text):
+            if row["id"] in seen:
+                continue
+            seen.add(row["id"])
+            found.append(row)
+    found.sort(key=lambda row: (row["at"] is not None, row["at"]), reverse=True)
+    have = {tid for tid, in db.execute(select(QuestScore.battle_id)
+                                       .where(QuestScore.user_id == user.id)).all()}
+    known = [row for row in found if row["id"] in have]
+    queue = [row for row in found if row["id"] not in have][:COUNTER_MAX]
+    db.query(CounterItem).filter(CounterItem.user_id == user.id).delete()
+    for row in queue:
+        db.add(CounterItem(user_id=user.id, battle_id=row["id"], name=row["name"],
+                           at=row["at"], state="pending"))
+    db.commit()
+    return {"found": len(found), "known": len(known), "queued": len(queue),
+            "more": max(0, len(found) - len(known) - len(queue))}
+
+
+def counter_summary(db, user, board, now=None) -> dict:
+    """What the page shows after a press: every room's totals, and everything now claimable."""
+    now = _aware(now or utcnow())
+    season = period_window("seasonal", now)["start"]
+    rooms, ready = [], []
+    for room in board["rooms"]:
+        key = room["key"]
+        this_season = room_stats(db, user.id, key, since=season)
+        here = [q for q in room["quests"] if q["progress"]["done"] and not q["claimed"]]
+        ready += [{"key": q["key"], "name": q["name"], "tier": q["tier"], "bits": q["bits"],
+                   "xp": q["xp"], "room": key, "room_name": room["name"]} for q in here]
+        rooms.append({"key": key, "name": room["name"], "tier": board["tier"],
+                      "battles": room["stats"]["battles"], "points": room["stats"]["points"],
+                      "best": room["stats"]["best"], "season": this_season["points"],
+                      "ready": len(here), "periods": len(room["quests"])})
+    return {"rooms": rooms, "ready": ready, "xp": board["xp"], "level": board["level"],
+            "level_at": board["level_at"], "next": board.get("next"),
+            "open": board["pass_open"], "tier": board["tier"], "tier_name": board["tier_name"],
+            "season": {"start": int(season.timestamp() * 1000),
+                       "points": sum(r["season"] for r in rooms)}}
+
+
+def counter_sync(db, user, fresh=False, budget=None, feed=None, chase=None, now=None) -> dict:
+    """Count a batch of the player's battles. Call it again while `left` is not zero."""
+    now = _aware(now or utcnow())
+    budget = max(1, min(int(budget or COUNTER_BUDGET), COUNTER_MAX))
+    refreshed = None
+    queue = counter_queue(db, user)
+    if fresh or not queue:
+        refreshed = counter_refresh(db, user, feed=feed, now=now)
+        queue = counter_queue(db, user)
+    total = (refreshed or {}).get("queued", 0)
+    handles = set(alt_handles(db, user))
+    done, skipped = [], []
+    for row in queue[:budget]:
+        try:
+            data = fetch_battle(row.battle_id, get=chase)
+        except Refused as exc:
+            row.state, row.note = "skipped", str(exc.message)[:200]
+            skipped.append({"id": row.battle_id, "name": row.name, "why": exc.message})
+            continue
+        except Exception:                                     # noqa: BLE001
+            row.state, row.note = "skipped", "Lichess did not answer"
+            skipped.append({"id": row.battle_id, "name": row.name,
+                            "why": "Lichess did not answer"})
+            continue
+        room_key = data["room"]
+        if room_key not in QUEST_ROOM:
+            row.state, row.note = "skipped", "no room matches that name"
+            skipped.append({"id": row.battle_id, "name": row.name,
+                            "why": "%s is not a palace room" % (data["name"] or row.battle_id)})
+            continue
+        _store_battle(db, data, room_key, by=user.id, also=alt_map(db, user))
+        row.state, row.note = "done", room_key
+        mine = [w["score"] for w in data["roster"] if name_key(w["id"]) in handles]
+        done.append({"id": row.battle_id, "name": data["name"], "room": room_key,
+                     "day": data["day"], "points": max(mine) if mine else 0})
+    db.commit()
+    board = quest_board(db, user, now=now)
+    left = len(counter_queue(db, user))
+    return {"refreshed": refreshed, "done": done, "skipped": skipped, "left": left,
+            "total": total, "summary": counter_summary(db, user, board, now=now),
+            "alts": [{"handle": r.handle, "state": r.state, "note": r.note or "",
+                      "at": int(_aware(r.asked_at).timestamp() * 1000) if r.asked_at else 0}
+                     for r in alt_requests(db, user.id)]}
 
 
 MAX_SUBMIT = 8
@@ -4991,6 +5307,8 @@ def quest_reset(db) -> dict:
     battles go back to being just battles. Wheel spins are not touched.
     """
     counts = {"battles": db.query(QuestBattle).delete(),
+              "queue": db.query(CounterItem).delete(),
+              "alts": db.query(AltRequest).delete(),
               "scores": db.query(QuestScore).delete(),
               "claims": db.query(QuestClaim).delete(),
               "xp": db.query(XpEvent).delete(),
@@ -5051,6 +5369,27 @@ def quest_admin_card(db) -> str:
                 % (good, len(rows), " ".join(
                     esc("%s%s" % ("" if r.get("ok") else "\u2717 ", r.get("note", "")))
                     for r in rows[:6])))
+    alt_rows = []
+    for row in alt_requests(db):
+        buttons = ""
+        if row.state == "pending":
+            buttons = ("""<form method=post action="/admin/counter/alt" style="display:inline">
+  <input type=hidden name=id value="%d"><input type=hidden name=action value=approve>
+  <button class=primary>Count it</button></form>
+<form method=post action="/admin/counter/alt" style="display:inline">
+  <input type=hidden name=id value="%d"><input type=hidden name=action value=deny>
+  <button>Deny</button></form>""" % (row.id, row.id))
+        elif row.state == "approved":
+            buttons = ("""<form method=post action="/admin/counter/alt" style="display:inline">
+  <input type=hidden name=id value="%d"><input type=hidden name=action value=revoke>
+  <button>Take it back</button></form>""" % row.id)
+        alt_rows.append("<tr><td>@%s</td><td>@%s</td><td>%s</td><td>%s</td><td>%s</td></tr>"
+                        % (esc(names.get(row.user_id, "?")), esc(row.handle), esc(row.state),
+                           when(row.asked_at), buttons))
+    alts_html = ("".join(alt_rows) or
+                 "<tr><td colspan=5 class=hint>Nobody has asked for a second account.</td></tr>")
+    said_alts = meta_get(db, "counter_said", "") or ""
+    alts_all = ('<p class=hint style="margin:4px 0 0">%s</p>' % esc(said_alts)) if said_alts else ""
     return """
 <div class="card" style="margin-bottom:18px"><div class=lab>Quests</div>
   <p class=hint style="margin:6px 0 0">Paste the ids of battles Real Humans played. The site asks
@@ -5079,7 +5418,10 @@ def quest_admin_card(db) -> str:
     <button>Reset all quests (testing)</button>
     <span class=hint>Empties the battles, the claims and the pass. Wheel spins are untouched.</span>
   </form>
-  <div class=lab style="margin-top:18px">XP, top eight</div>
+  <div class=lab style="margin-top:18px">Second accounts</div>
+  <table style="margin-top:6px"><thead><tr><th>Player</th><th>Second account</th><th>State</th>
+  <th>Asked</th><th></th></tr></thead><tbody>%s</tbody></table>%s
+  <div class=lab style="margin-top:14px">XP, top eight</div>
   <table><thead><tr><th>Player</th><th>XP</th><th>Level</th><th>Claims</th></tr></thead>
   <tbody>%s</tbody></table>
   <div class=lab style="margin-top:18px">Battles on record</div>
@@ -5089,7 +5431,7 @@ def quest_admin_card(db) -> str:
   <table><thead><tr><th>When</th><th>Player</th><th>Quest</th><th>BITS</th><th>XP</th></tr>
   </thead><tbody>%s</tbody></table>
 </div>
-""" % (said, room_opts, xp_html, battle_rows, claim_rows)
+""" % (said, room_opts, alts_html, alts_all, xp_html, battle_rows, claim_rows)
 
 
 # ------------------------------------------------------------------------------------- artwork
@@ -5280,6 +5622,10 @@ def palace_page(user, board, admin=False, banner="") -> str:
             .replace("__PASSOPEN__", ("%d open levels" % board["pass_open"])
                      if board["pass_open"] else "nothing open yet")
             .replace("__PASSTOTAL__", fmt(pass_total(board["tier"])))
+            .replace("__COUNTLINE__",
+                     "%s battles on the books \u00b7 %s points"
+                     % (fmt(sum(r["stats"]["battles"] for r in board["rooms"])),
+                        fmt(sum(r["stats"]["points"] for r in board["rooms"]))))
             .replace("__RESET__", (reset_form() if admin else "")))
     return page(body + STATS_MODAL + MY_STATS_JS, title="Real Humans Realm · Palace of Quests",
                 wheel=4, banner=banner)
@@ -5314,6 +5660,16 @@ __RESET__
     <span class=rgo>Climb it &rarr;</span></div>
 </a>
 
+<a class="passcard cntcard" href="/quests/counter">
+  <div class=passart><span>CNT</span><span>ROOM</span></div>
+  <div class=rbody><span class=rlabel>__COUNTLINE__</span>
+    <h3>The counting room</h3>
+    <p>Press one button and your own Lichess record is walked for Real Humans team battles. Every
+    score is filed in its room, every clock reads from its own opening bell, and the seven rooms
+    below update themselves.</p>
+    <span class=rgo>Count my battles &rarr;</span></div>
+</a>
+
 <div class=rooms>__ROOMS__</div>
 
 <details class="card how" style="margin-top:22px"><summary>How the quests work</summary>
@@ -5328,6 +5684,10 @@ glance. The lotus is tier 6 and the bolt is tier 7.</p>
 <p><b>Handing in a battle.</b> Click the quest you are chasing, paste the ids of the battles
 that should count, and the site asks Lichess for your score itself. A battle only counts once
 however many times it is handed in.</p>
+<p><b>Or let the counting room do it.</b> The <a href="/quests/counter">counting room</a> has one
+button: it walks your own Lichess record, keeps the Real Humans team battles, and files every score
+in its room. All seven rooms update at once, nothing is counted twice, and a second account can be
+added if the admin agrees to it.</p>
 <p><b>Seven clocks.</b> The seven cards of a tier run from a day to never: daily (midnight
 UTC), three days, weekly (Monday), monthly (the 1st), seasonal (the 1st of March, June,
 September and December), yearly (1 January) and permanent. When a window turns over its quest
@@ -5344,6 +5704,413 @@ prizes, not faster XP.</p>
 
 
 # --------------------------------------------------------------------------- the room page
+COUNTER_CSS = """
+.cnthead{text-align:center;margin:26px 0 20px}
+.cnthead h1{font-family:Georgia,serif;font-weight:400;font-size:clamp(2rem,4.6vw,2.9rem);
+  margin:6px 0 10px}
+.cnt-main{padding:22px;border-color:rgba(230,183,104,.35)}
+.cnt-who{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px 20px;
+  margin-bottom:18px}
+.cnt-who b{display:block;font-family:Georgia,serif;font-size:1.16rem;margin-top:3px}
+.cnt-go{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.cnt-go .btn{padding:13px 22px;font-size:1rem}
+.btn[disabled]{opacity:.5;cursor:default}
+.cnt-bar{position:relative;height:7px;border-radius:5px;background:rgba(255,255,255,.08);
+  overflow:hidden;margin:16px 0 10px}
+.cnt-bar i{display:block;height:100%;width:0;border-radius:5px;
+  background:linear-gradient(90deg,#8a5f22,#e6b768,#f7e8b6);transition:width .35s ease}
+.cnt-log{list-style:none;margin:12px 0 0;padding:0;max-height:220px;overflow:auto;
+  font-size:.86rem;line-height:1.6;border-top:1px solid var(--line);
+  border-bottom:1px solid var(--line)}
+.cnt-log:empty{display:none}
+.cnt-log li{padding:4px 2px;border-bottom:1px dotted rgba(255,255,255,.06);
+  font-variant-numeric:tabular-nums}
+.cnt-log li.ok{color:#9ae6b4}
+.cnt-log li.no{color:#fca5a5}
+.cnt-log li.said{color:var(--muted)}
+.cnt-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;
+  margin:16px 0}
+.cnt-stats div{border:1px solid var(--line);border-radius:14px;padding:14px 16px;
+  background:#12100c}
+.cnt-stats b{display:block;font-family:Georgia,serif;font-size:1.5rem;
+  font-variant-numeric:tabular-nums}
+.cnt-stats span{color:var(--muted);font-size:.78rem}
+.cnt-open{display:grid;gap:10px}
+.cnt-q{display:grid;grid-template-columns:10px minmax(0,1fr) 96px;
+  gap:12px;align-items:center;border:1px solid var(--line);border-radius:12px;
+  padding:10px 12px;background:#12100c}
+.cnt-q .dot{width:10px;height:10px;border-radius:50%}
+.cnt-q .qm{display:block;color:var(--muted);font-size:.76rem;margin-top:2px}
+.cnt-q .cntclaim{margin:0;text-align:right}
+.cnt-table{font-size:.88rem}
+.cnt-table th{font-size:.7rem;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);
+  text-align:right;font-weight:400}
+.cnt-table th:first-child,.cnt-table td:first-child{text-align:left}
+.cnt-table td{text-align:right;font-variant-numeric:tabular-nums;padding:7px 4px;
+  border-top:1px solid rgba(255,255,255,.06)}
+.cnt-table td.hot{color:#f7dc8a}
+.cnt-table td.dim{color:var(--muted)}
+.cnt-alt{display:grid;gap:12px}
+.cnt-alt .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.cnt-alt input{font:inherit;background:#0e131c;color:var(--ink);border:1px solid var(--line);
+  border-radius:10px;padding:10px 12px;min-width:210px}
+.cnt-alt ul{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:6px;font-size:.88rem}
+.cnt-alt li{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.cnt-alt .tag{font-size:.66rem;letter-spacing:.1em;text-transform:uppercase;padding:2px 7px;
+  border-radius:6px;border:1px solid var(--line);color:var(--muted)}
+.cnt-alt .tag.ok{color:#9ae6b4;border-color:rgba(154,230,180,.4)}
+.cnt-alt .tag.wait{color:#f7dc8a;border-color:rgba(247,220,138,.4)}
+.cnt-alt .tag.no{color:#fca5a5;border-color:rgba(252,165,165,.4)}
+@media (max-width:620px){.cnt-q{grid-template-columns:10px minmax(0,1fr)}
+  .cnt-q .cntclaim{grid-column:2;text-align:left}}
+"""
+
+
+def _counter_open_html(summary) -> str:
+    rows = []
+    for q in summary["ready"]:
+        rows.append("""<div class=cnt-q>
+  <span class=dot style="background:%s"></span>
+  <div><b>%s</b><span class=qm>%s &middot; tier %d &middot; %s BITS &middot; %d XP</span></div>
+  <form method=post action=/api/quests/claim class=cntclaim data-key="%s">
+    <button class=primary>Claim</button></form>
+</div>""" % (TIER_STYLE[q["tier"]]["ink"], esc(q["name"]), esc(q["room_name"]), q["tier"],
+             fmt(q["bits"]), q["xp"], esc(q["key"])))
+    return "".join(rows) or ('<p class=hint>Nothing yet. Count some battles, or play one tonight '
+                             'and count it tomorrow.</p>')
+
+
+def _counter_rooms_html(summary) -> str:
+    rows = []
+    for room in summary["rooms"]:
+        rows.append("<tr><td>%s</td><td>%d</td><td>%s</td><td>%s</td><td>%s</td>"
+                    "<td class=%s>%d</td></tr>"
+                    % (esc(room["name"]), room["tier"], fmt(room["battles"]),
+                       fmt(room["points"]), fmt(room["season"]),
+                       "hot" if room["ready"] else "dim", room["ready"]))
+    return ("<table class=cnt-table><thead><tr><th>Room</th><th>Tier</th><th>Battles</th>"
+            "<th>Points, ever</th><th>This season</th><th>Ready</th></tr></thead>"
+            "<tbody>%s</tbody></table>" % "".join(rows))
+
+
+def _counter_alts_html(alts) -> str:
+    if not alts:
+        return '<p class=hint>No second accounts on file.</p>'
+    tag = {"approved": ("ok", "counted"), "pending": ("wait", "with the admin"),
+           "denied": ("no", "not counted")}
+    out = []
+    for row in alts:
+        cls, word = tag.get(row["state"], ("", row["state"]))
+        out.append('<li><span class="tag %s">%s</span> <b>@%s</b>'
+                   % (cls, word, esc(row["handle"])))
+        out.append("<span class=hint>%s</span></li>" % esc(row.get("note") or ""))
+    return "<ul>%s</ul>" % "".join(out)
+
+
+def _counter_payload(db, user, board=None, now=None) -> dict:
+    """Everything the counting room shows, and everything a press hands back to it."""
+    board = board or quest_board(db, user, now=now)
+    summary = counter_summary(db, user, board, now=now)
+    alts = [{"handle": r.handle, "state": r.state, "note": r.note or "",
+             "at": int(_aware(r.asked_at).timestamp() * 1000) if r.asked_at else 0}
+            for r in alt_requests(db, user.id)]
+    return {"summary": summary, "alts": alts, "handle": user.lichess_id,
+            "queued": len(counter_queue(db, user)),
+            "inks": {str(t): TIER_STYLE[t]["ink"] for t in TIER_STYLE}}
+
+
+def counter_page(db, user, board, admin=False, banner="") -> str:
+    """One room, one button: count this player's own battles and file them in every room."""
+    links = ('<button class="btn" id=mystats type=button>My stats</button>'
+             + ('<a class=btn href="/admin">Admin</a>' if admin else "")
+             + '<a class=btn href="/quests">Palace</a>'
+             + '<a class=btn href="/logout">Log out</a>')
+    payload = _counter_payload(db, user, board=board)
+    summary = payload["summary"]
+    booked = sum(r["battles"] for r in summary["rooms"])
+    ever = sum(r["points"] for r in summary["rooms"])
+    counted = [a["handle"] for a in payload["alts"] if a["state"] == "approved"]
+    body = (COUNTER_PAGE
+            .replace("__CSS__", PALACE_CSS + COUNTER_CSS)
+            .replace("__TOP__", top_bar("Palace of Quests", user, "", links, href="/quests"))
+            .replace("__TEST__", TESTBAR)
+            .replace("__HANDLE__", esc(user.lichess_id or "no account on file"))
+            .replace("__ALTS__", esc(", ".join("@" + h for h in counted) if counted else "none"))
+            .replace("__BATTLES__", fmt(booked))
+            .replace("__SEASON__", fmt(summary["season"]["points"]))
+            .replace("__EVER__", fmt(ever))
+            .replace("__READY__", str(len(summary["ready"])))
+            .replace("__LEVEL__", str(board["level"]))
+            .replace("__OPEN__", _counter_open_html(summary))
+            .replace("__ROOMS__", _counter_rooms_html(summary))
+            .replace("__ALTLIST__", _counter_alts_html(payload["alts"]))
+            .replace("__DATA__", json_for_script(payload))
+            .replace("__JS__", COUNTER_JS))
+    return page(body + STATS_MODAL + MY_STATS_JS, title="Real Humans Realm · The counting room",
+                wheel=4, banner=banner)
+
+
+COUNTER_PAGE = """<style>__CSS__</style>
+__TOP__
+__TEST__
+<section class=cnthead>
+  <div class=lab>Palace of Quests</div>
+  <h1>The counting room</h1>
+  <p class=rhint>Press once and the site walks your own Lichess record, keeps the Real Humans team
+  battles it finds there, and files every score in its room. Nothing is counted twice, and a point
+  only answers the clock it was scored inside &mdash; the permanent card is the one that keeps
+  everything.</p>
+</section>
+
+<div class="card cnt-main">
+  <div class=cnt-who>
+    <div><span class=lab>Counting for</span><b>@__HANDLE__</b></div>
+    <div><span class=lab>Second accounts</span><b>__ALTS__</b></div>
+    <div><span class=lab>Battles on the books</span><b id=cntBooked>__BATTLES__</b></div>
+  </div>
+  <div class=cnt-go>
+    <button class="btn primary" id=cntGo type=button>Count my battles</button>
+    <span class=hint id=cntSay>Lichess has not been asked anything yet.</span>
+  </div>
+  <div class=cnt-bar><i id=cntBar></i></div>
+  <ol class=cnt-log id=cntLog></ol>
+</div>
+
+<div class=cnt-stats>
+  <div><b id=cntSeason>__SEASON__</b><span>points this season</span></div>
+  <div><b id=cntEver>__EVER__</b><span>points, ever</span></div>
+  <div><b id=cntReady>__READY__</b><span>quests ready to claim</span></div>
+  <div><b id=cntLevel>__LEVEL__</b><span>pass level</span></div>
+</div>
+
+<div class="card" style="margin-bottom:16px">
+  <div class=lab>What counting has opened</div>
+  <div class=cnt-open id=cntOpen>__OPEN__</div>
+  <p class=hint style="margin:12px 0 0">A claim is final. Everything else here is a live reading of
+  the rooms, so a battle counted now shows up in all seven at once.</p>
+</div>
+
+<div class="card" style="margin-bottom:16px">
+  <div class=lab>Your seven rooms</div>
+  <div id=cntRooms>__ROOMS__</div>
+</div>
+
+<div class="card cnt-alt">
+  <div class=lab>Second accounts</div>
+  <p class=hint style="margin:6px 0 0">Only the account on your file is counted. If you play
+  battles on another account, name it here and the admin will say whether it counts as you. Until
+  they do, nothing from it is read.</p>
+  <form id=cntAltForm class=row>
+    <input id=cntAltIn name=handle placeholder="second account, no @" autocomplete=off>
+    <button class=primary>Ask the admin</button>
+  </form>
+  <div id=cntAltList>__ALTLIST__</div>
+</div>
+
+<details class="card how" style="margin-top:16px"><summary>How the counter works</summary>
+<p><b>One button, your own account only.</b> The site asks Lichess which tournaments the account
+on your file played, keeps the ones that were Real Humans team battles, and reads the score you
+made in each. There is no box to type somebody else's name into.</p>
+<p><b>Counting twice adds nothing.</b> Every press rebuilds the queue from your record and drops
+anything already filed, so an old battle can never be counted again. A battle already on the books
+is not even asked about.</p>
+<p><b>Every clock keeps its own ledger.</b> A weekly card only sees points scored this week, a
+seasonal only this season, and so on: the counting room files each battle with its date, and each
+card reads from its own opening bell. The permanent card reads everything, which is why it only
+ever grows.</p>
+<p><b>Second accounts go through the admin.</b> You ask, they decide. An approved handle is read
+alongside your own and credited to you; a battle where both accounts played counts once, with the
+better score.</p>
+<p><b>One press is a handful of battles</b>, because Lichess is asked about each one twice. If
+there is more, the page keeps going by itself until the queue is empty.</p>
+</details>
+
+<footer>Real Humans &middot; Palace of Quests &middot; the counting room</footer>
+<div class=qtoast off id=qtoast></div>
+<script>var CNT = __DATA__;</script>
+<script>__JS__</script>
+"""
+
+
+COUNTER_JS = r"""
+function money(n){ return Number(n || 0).toLocaleString(); }
+function esc(v){
+  return String(v == null ? '' : v).replace(/[&<>"]/g, function(c){
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];
+  });
+}
+function $(id){ return document.getElementById(id); }
+
+function toast(text, bad){
+  var t = $('qtoast');
+  if (!t) return;
+  t.textContent = text;
+  t.style.borderColor = bad ? 'var(--bad)' : 'var(--acc)';
+  t.className = 'qtoast';
+  clearTimeout(window.__ct);
+  window.__ct = setTimeout(function(){ t.className = 'qtoast off'; }, 4200);
+}
+
+function log(text, kind){
+  var el = $('cntLog'), li = document.createElement('li');
+  li.textContent = text;
+  if (kind) li.className = kind;
+  el.appendChild(li);
+  el.scrollTop = el.scrollHeight;
+}
+
+function say(text, bad){
+  var el = $('cntSay');
+  el.textContent = text;
+  el.style.color = bad ? 'var(--bad)' : '';
+}
+
+function bar(pct){ $('cntBar').style.width = Math.max(0, Math.min(100, pct)) + '%'; }
+
+function ink(tier){ return (CNT.inks && CNT.inks[String(tier)]) || '#e6b768'; }
+
+function renderOpen(list){
+  var host = $('cntOpen');
+  if (!list || !list.length){
+    host.innerHTML = '<p class=hint>Nothing yet. Count some battles, or play one tonight and ' +
+                     'count it tomorrow.</p>';
+    return;
+  }
+  host.innerHTML = list.map(function(q){
+    return '<div class=cnt-q><span class=dot style="background:' + ink(q.tier) + '"></span>' +
+      '<div><b>' + esc(q.name) + '</b><span class=qm>' + esc(q.room_name) + ' \u00b7 tier ' +
+      q.tier + ' \u00b7 ' + money(q.bits) + ' BITS \u00b7 ' + q.xp + ' XP</span></div>' +
+      '<form method=post action=/api/quests/claim class=cntclaim data-key="' + esc(q.key) +
+      '"><button class=primary>Claim</button></form></div>';
+  }).join('');
+}
+
+function renderRooms(rooms){
+  var head = '<table class=cnt-table><thead><tr><th>Room</th><th>Tier</th><th>Battles</th>' +
+    '<th>Points, ever</th><th>This season</th><th>Ready</th></tr></thead><tbody>';
+  $('cntRooms').innerHTML = head + (rooms || []).map(function(r){
+    return '<tr><td>' + esc(r.name) + '</td><td>' + r.tier + '</td><td>' + money(r.battles) +
+      '</td><td>' + money(r.points) + '</td><td>' + money(r.season) + '</td><td class="' +
+      (r.ready ? 'hot' : 'dim') + '">' + r.ready + '</td></tr>';
+  }).join('') + '</tbody></table>';
+}
+
+function renderAlts(list){
+  var host = $('cntAltList');
+  if (!list || !list.length){
+    host.innerHTML = '<p class=hint>No second accounts on file.</p>';
+    return;
+  }
+  var tag = {approved: ['ok', 'counted'], pending: ['wait', 'with the admin'],
+             denied: ['no', 'not counted']};
+  host.innerHTML = '<ul>' + list.map(function(r){
+    var t = tag[r.state] || ['', r.state];
+    return '<li><span class="tag ' + t[0] + '">' + t[1] + '</span> <b>@' + esc(r.handle) +
+      '</b> <span class=hint>' + esc(r.note || '') + '</span></li>';
+  }).join('') + '</ul>';
+}
+
+function render(payload){
+  var s = payload.summary;
+  $('cntSeason').textContent = money(s.season.points);
+  $('cntEver').textContent = money(s.rooms.reduce(function(a, r){ return a + r.points; }, 0));
+  $('cntReady').textContent = s.ready.length;
+  $('cntLevel').textContent = s.level;
+  $('cntBooked').textContent = s.rooms.reduce(function(a, r){ return a + r.battles; }, 0);
+  renderOpen(s.ready);
+  renderRooms(s.rooms);
+  if (payload.alts) renderAlts(payload.alts);
+}
+
+async function post(url, body){
+  var r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                            body: JSON.stringify(body || {})});
+  var d = await r.json().catch(function(){ return {}; });
+  if (!r.ok) throw new Error(d.detail || 'That did not work.');
+  return d;
+}
+
+var BUSY = false;
+async function count(){
+  if (BUSY) return;
+  BUSY = true;
+  var btn = $('cntGo');
+  btn.disabled = true;
+  $('cntLog').innerHTML = '';
+  bar(0);
+  say('Asking Lichess about your record\u2026');
+  var fresh = true, total = 0, seen = 0, last = null;
+  try {
+    while (true){
+      var d = await post('/api/counter/sync', {fresh: fresh});
+      fresh = false;
+      last = d;
+      if (d.refreshed){
+        total = Math.max(total, d.total || 0);
+        log('Lichess has ' + money(d.refreshed.found) + ' Real Humans team battles on your ' +
+            'record \u00b7 ' + money(d.refreshed.known) + ' already on the books \u00b7 ' +
+            money(d.refreshed.queued) + ' to file.', 'said');
+      }
+      (d.done || []).forEach(function(x){
+        log('+ ' + (x.name || x.id) + ' \u00b7 ' + money(x.points) + ' points', 'ok');
+      });
+      (d.skipped || []).forEach(function(x){
+        log('\u2013 ' + (x.name || x.id) + ' \u00b7 ' + x.why, 'no');
+      });
+      seen += (d.done || []).length + (d.skipped || []).length;
+      if (total) bar(seen * 100 / total);
+      render(d);
+      if (!d.left) break;
+      say('Counting\u2026 ' + money(d.left) + ' battles left in the queue.');
+    }
+    bar(100);
+    if (!total && last && last.refreshed && last.refreshed.known){
+      say('Everything on your record is already counted \u00b7 ' +
+          money(last.refreshed.known) + ' battles.');
+    } else if (!seen){
+      say('Nothing new: Lichess has no Real Humans team battle left to file on that account.');
+    } else {
+      say('Done \u00b7 ' + money(seen) + ' battles looked at, ' +
+          (last ? last.summary.ready.length : 0) + ' quests ready to claim.');
+    }
+  } catch (e) {
+    say(e.message, true);
+  }
+  btn.disabled = false;
+  BUSY = false;
+}
+
+/* a claim from this page: re-read the summary so the seven rooms stay honest */
+document.addEventListener('submit', async function(ev){
+  var form = ev.target.closest('.cntclaim');
+  if (!form) return;
+  ev.preventDefault();
+  try {
+    var d = await post('/api/quests/claim', {key: form.getAttribute('data-key')});
+    var won = (d.won || []).reduce(function(a, w){ return a + (w.bits || 0); }, 0);
+    toast('+' + money(won) + ' BITS');
+    var fresh = await (await fetch('/api/counter.json')).json();
+    render(fresh);
+  } catch (e) { toast(e.message, true); }
+});
+
+$('cntAltForm').addEventListener('submit', async function(ev){
+  ev.preventDefault();
+  var box = $('cntAltIn');
+  try {
+    await post('/api/counter/alt', {handle: box.value});
+    box.value = '';
+    toast('Sent to the admin');
+    var fresh = await (await fetch('/api/counter.json')).json();
+    renderAlts(fresh.alts);
+  } catch (e) { toast(e.message, true); }
+});
+
+$('cntGo').addEventListener('click', count);
+render(CNT);
+"""
+
+
 def _card_caption(q) -> str:
     """What is written under a card: which clock it runs on, and how long is left on it.
 
@@ -5403,6 +6170,7 @@ def _tier_rows(room) -> str:
 def room_page(user, board, room_key, admin=False, banner="") -> str:
     room = [r for r in board["rooms"] if r["key"] == room_key][0]
     links = ('<button class="btn" id=mystats type=button>My stats</button>'
+             + '<a class=btn href="/quests/counter">Counter</a>'
              + ('<a class=btn href="/admin">Admin</a>' if admin else "")
              + '<a class=btn href="/logout">Log out</a>')
     quests = room["quests"]
@@ -5829,6 +6597,7 @@ def tier_pick(chosen) -> str:
 def pass_page(user, board, admin=False, banner="", view_tier=None) -> str:
     """The pass. An admin can look at it priced at any tier, which is how the ladder is checked."""
     links = ('<button class="btn" id=mystats type=button>My stats</button>'
+             + '<a class=btn href="/quests/counter">Counter</a>'
              + ('<a class=btn href="/admin">Admin</a>' if admin else "")
              + '<a class=btn href="/logout">Log out</a>')
     tier = board["tier"]
@@ -7138,6 +7907,80 @@ def quests_pass(request: Request, db=Depends(get_db)):
             view = None
     return Response(pass_page(user, board, admin=admin, banner=view_banner(request),
                               view_tier=view), media_type="text/html")
+
+
+@app.get("/quests/counter", response_class=Response)
+def quests_counter(request: Request, db=Depends(get_db)):
+    """The counting room: the player's own record, filed into all seven rooms at once."""
+    sweep(db)
+    user = current_user(request, db)
+    if not user:
+        return Response(login_page(wheel=4), media_type="text/html")
+    touch(db, user, force=True)
+    board = quest_board(db, user)
+    admin = is_admin(user) and not view_as_player(request)
+    return Response(counter_page(db, user, board, admin=admin, banner=view_banner(request)),
+                    media_type="text/html")
+
+
+@app.get("/api/counter.json")
+def api_counter(request: Request, db=Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return JSONResponse({"detail": "sign in first"}, status_code=401)
+    return _counter_payload(db, user)
+
+
+@app.post("/api/counter/sync")
+async def api_counter_sync(request: Request, db=Depends(get_db)):
+    """One batch of the player's own battles. Call it again while `left` is not zero."""
+    user = current_user(request, db)
+    if not user:
+        return JSONResponse({"detail": "sign in first"}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:                                     # noqa: BLE001
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    try:
+        return counter_sync(db, user, fresh=bool(body.get("fresh")),
+                            budget=body.get("budget"))
+    except Refused as exc:
+        return JSONResponse({"detail": exc.message}, status_code=400)
+
+
+@app.post("/api/counter/alt")
+async def api_counter_alt(request: Request, db=Depends(get_db)):
+    """Ask the admin to count a second account."""
+    user = current_user(request, db)
+    if not user:
+        return JSONResponse({"detail": "sign in first"}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:                                     # noqa: BLE001
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    try:
+        return counter_ask_alt(db, user, body.get("handle"))
+    except Refused as exc:
+        return JSONResponse({"detail": exc.message}, status_code=400)
+
+
+@app.post("/admin/counter/alt")
+def admin_counter_alt(request: Request, id: int = Form(0), action: str = Form(""),
+                      note: str = Form(""), db=Depends(get_db)):
+    """Approve, deny, or take back an approval for a second account."""
+    who = admin_guard(request, db)
+    if not who:
+        return Response("forbidden", status_code=403)
+    try:
+        counter_decide(db, who, id, action, note)
+    except Refused as exc:
+        meta_set(db, "counter_said", exc.message)
+        db.commit()
+    return RedirectResponse("/admin#quests", status_code=303)
 
 
 @app.get("/quests/{room}", response_class=Response)
