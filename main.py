@@ -758,6 +758,41 @@ def jackpot_take(db) -> int:
 
 
 # --------------------------------------------------------------------------- fragments
+def world_items(db, user_id, quests=False) -> list:
+    """The Boosters and tokens one world has handed over.
+
+    A prize the palace paid has no spin behind it; a prize a wheel paid has one. That is the
+    whole of the split, and it is exact: every hand-over goes through `give_award`.
+    """
+    q = (select(Award.key, func.coalesce(func.sum(Award.qty), 0))
+         .where(Award.user_id == user_id))
+    q = q.where(Award.spin_id.is_(None) if quests else Award.spin_id.isnot(None))
+    held = {k: int(v or 0) for k, v in db.execute(q.group_by(Award.key)).all()}
+    return [{"key": k, "name": item_name(k), "emoji": item_emoji(k), "qty": v}
+            for k, v in sorted(held.items(),
+                               key=lambda kv: PRIZE_KEYS.index(kv[0])
+                               if kv[0] in PRIZE_KEYS else 99)
+            if v]
+
+
+def world_fragments(db, user_id, quests=False) -> list:
+    """Loose fragments, by the world that opened that kind.
+
+    A fragment row remembers where the first one of its kind came from (`Fragment.source`), so
+    three parts of the same Booster can never be counted in both worlds at once.
+    """
+    rows = db.execute(select(Fragment).where(Fragment.user_id == user_id)).scalars().all()
+    out = []
+    for row in rows:
+        many = int(row.count or 0)
+        if not many or ((row.source or "") == "quest") != bool(quests):
+            continue
+        out.append({"key": row.key, "name": item_name(row.key), "emoji": item_emoji(row.key),
+                    "qty": many, "parts": many % FRAGMENTS_PER_BOOSTER,
+                    "boosters": many // FRAGMENTS_PER_BOOSTER})
+    return out
+
+
 def fragments_of(db, user_id) -> dict:
     rows = db.execute(select(Fragment).where(Fragment.user_id == user_id)).scalars().all()
     return {r.key: int(r.count or 0) for r in rows if (r.count or 0) > 0}
@@ -3005,8 +3040,8 @@ color:var(--muted);line-height:1.5}
 .pm-fold>summary::-webkit-details-marker{display:none}
 .pm-fold>summary:hover{color:var(--ink)}
 .pm-fold[open]>summary{border-bottom:1px solid var(--line);color:var(--acc)}
-.pm-fold>summary:before{content:'\25B8';display:inline-block;width:14px;color:var(--acc)}
-.pm-fold[open]>summary:before{content:'\25BE'}
+.pm-fold>summary:before{content:'\\25B8';display:inline-block;width:14px;color:var(--acc)}
+.pm-fold[open]>summary:before{content:'\\25BE'}
 .pm-foldbody{padding:10px 14px 12px}
 .pm-line{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:baseline;
   padding:6px 0;border-bottom:1px solid rgba(255,255,255,.05);font-size:.88rem}
@@ -3040,14 +3075,22 @@ color:var(--muted);line-height:1.5}
       <div class=pm-sum id=pmSum></div>
       <div class=pm-two>
         <div>
-          <div class="lab pm-sec">Fragments, kept for good</div>
-          <div id=pmFrags></div>
-          <div class="hint" style="margin-top:6px">Three of the same kind make the Booster
-            on their own, from a wheel or from a quest.</div>
+          <div class="lab pm-sec">From the wheels</div>
+          <div id=pmWorldSpins></div>
         </div>
+        <div>
+          <div class="lab pm-sec">From the palace</div>
+          <div id=pmWorldQuests></div>
+        </div>
+      </div>
+      <p class=hint style="margin:10px 0 0">Overall adds those two columns and nothing else. Three
+      fragments of a kind make the Booster on their own, in whichever world opened that kind.</p>
+      <div class=pm-two>
         <div>
           <div class="lab pm-sec">Owed to you</div>
           <div id=pmOwed></div>
+        </div>
+        <div>
           <div class="lab pm-sec">Won in total</div>
           <div id=pmEver class=hint></div>
         </div>
@@ -3058,6 +3101,8 @@ color:var(--muted);line-height:1.5}
       <div class="lab pm-sec">Wheels</div>
       <div class=pm-wheels id=pmWheels></div>
       <div class=pm-sum id=pmSpinSum></div>
+      <div class="lab pm-sec">What the wheels have handed over</div>
+      <div id=pmSpinAssets></div>
       <div class=pm-table>
         <table>
           <thead><tr><th>When</th><th>Wheel</th><th>Wager</th><th>Landed</th><th>Status</th>
@@ -3124,6 +3169,21 @@ color:var(--muted);line-height:1.5}
         '<b>' + r[1] + '</b></div>';
     }).join('');
   }
+  /* one world's shelf: its BITS, then every Booster and token, then its loose fragments */
+  function worldRows(w){
+    var rows = [['BITS paid', money(w.bits), '']];
+    (w.items || []).forEach(function(a){
+      rows.push(['<span class=mono>' + a.emoji + '</span> ' + esc(a.name), money(a.qty),
+                 'in hand']);
+    });
+    (w.fragments || []).forEach(function(f){
+      var pips = '';
+      for (var i = 0; i < 3; i++) pips += '<i class="' + (i < f.parts ? 'on' : '') + '"></i>';
+      rows.push(['<span class=mono>' + f.emoji + '</span> ' + esc(f.name), money(f.qty) + ' / 3',
+                 '<span class=pips>' + pips + '</span>']);
+    });
+    return rows;
+  }
   function tab(name){
     document.querySelectorAll('#pmTabs button').forEach(function(b){
       b.classList.toggle('on', b.getAttribute('data-tab') === name);
@@ -3144,23 +3204,22 @@ color:var(--muted);line-height:1.5}
     document.getElementById('pmRank').textContent = d.rank || 'no rank';
     document.getElementById('pmTitle').textContent = d.title || 'no title';
 
-    /* ---- overall: the two worlds added up ---- */
+    /* ---- overall: the two worlds, added up and nothing more ---- */
+    var w = d.worlds || {}, ws = w.spins || {}, wq = w.quests || {};
     boxes(document.getElementById('pmSum'), [
-      ['In the bank', money(d.bank)], ['Available', money(d.delta)],
+      ['BITS, both worlds', money((ws.bits || 0) + (wq.bits || 0))],
+      ['From the wheels', money(ws.bits)],
+      ['From the palace', money(wq.bits)],
+      ['Boosters &amp; tokens', money((ws.item_qty || 0) + (wq.item_qty || 0))],
+      ['Fragments', money((ws.frag_qty || 0) + (wq.frag_qty || 0))],
+      ['Spins', money(s.spins)],
+      ['Quests claimed', money(q.claimed)],
       ['Pass level', money(q.level) + ' / ' + money(q.pass_levels)],
-      ['Quest BITS', money(q.bits)],
-      ['Spins', money(s.spins)], ['Net from spins', money(s.won - s.staked)],
-      ['Biggest win', money(s.best)], ['Quests claimed', money(q.claimed)]
+      ['In the bank', money(d.bank)],
+      ['Available now', money(d.delta)]
     ]);
-
-    document.getElementById('pmFrags').innerHTML = d.fragments.length
-      ? d.fragments.map(function(f){
-          var pips = '';
-          for (var i = 0; i < 3; i++) pips += '<i class="' + (i < f.count ? 'on' : '') + '"></i>';
-          return '<div class=frag><span>' + f.emoji + '</span><b>' + esc(f.name) +
-            '</b><span class=mono>' + f.count + ' / 3<span class=pips>' + pips + '</span></span></div>';
-        }).join('')
-      : '<div class=hint>No fragments yet.</div>';
+    lines(document.getElementById('pmWorldSpins'), worldRows(ws), 'Nothing from the wheels yet.');
+    lines(document.getElementById('pmWorldQuests'), worldRows(wq), 'Nothing from the palace yet.');
 
     list(document.getElementById('pmOwed'),
          d.owed.map(function(o){ return [o.emoji, o.name, o.qty]; }),
@@ -3179,8 +3238,11 @@ color:var(--muted);line-height:1.5}
     }).join('');
     boxes(document.getElementById('pmSpinSum'), [
       ['Collected', money(s.collected)], ['Left early', money(s.forfeited)],
-      ['Staked', money(s.staked)], ['Paid back', money(s.won)]
+      ['Staked', money(s.staked)], ['Paid back', money(s.won)],
+      ['Net', money(s.won - s.staked)], ['Biggest win', money(s.best)]
     ]);
+    lines(document.getElementById('pmSpinAssets'), worldRows(ws),
+          'Nothing from the wheels yet.');
     document.getElementById('pmBody').innerHTML = d.spins.map(function(x){
       var wtag = badge(x.wheel);
       var what;
@@ -3214,7 +3276,8 @@ color:var(--muted);line-height:1.5}
       ['BITS from quests', money(q.bits_quests)],
       ['BITS from the pass', money(q.bits_pass)],
       ['Ready to claim', money(q.open)],
-      ['Fragments', money(q.frag_qty)]
+      ['Boosters &amp; tokens', money(wq.item_qty || 0)],
+      ['Fragments', money(wq.frag_qty || 0)]
     ]);
     lines(document.getElementById('pmSources'), [
       ['Quests handed in', money(q.bits_quests) + ' BITS', money(q.claimed) + ' claimed'],
@@ -3222,10 +3285,10 @@ color:var(--muted);line-height:1.5}
         money(q.pass_levels) + ' levels'],
       ['Everything', money(q.bits_all) + ' BITS', 'at your tier today']
     ]);
-    var assets = (q.assets || []).map(function(a){
+    var assets = (wq.items || []).map(function(a){
       return ['<span class=mono>' + a.emoji + '</span> ' + esc(a.name), money(a.qty) + ' in hand',
               ''];
-    }).concat((q.fragments || []).map(function(f){
+    }).concat((wq.fragments || []).map(function(f){
       var pips = '';
       for (var i = 0; i < 3; i++) pips += '<i class="' + (i < f.parts ? 'on' : '') + '"></i>';
       return ['<span class=mono>' + f.emoji + '</span> ' + esc(f.name),
@@ -3234,7 +3297,7 @@ color:var(--muted);line-height:1.5}
               '<span class=pips>' + pips + '</span>'];
     }));
     lines(document.getElementById('pmAssets'), assets,
-          'Nothing in hand yet. Three fragments of a kind make a Booster.');
+          'Nothing from the palace yet. Three fragments of a kind make a Booster.');
     document.getElementById('pmRooms').innerHTML = (q.rooms || []).map(function(r){
       return '<div class=pm-room><span class=rn>' + esc(r.name) + '</span>' +
         '<span><b>' + money(r.points) + '</b><i>points</i></span>' +
@@ -5622,6 +5685,10 @@ def palace_page(user, board, admin=False, banner="") -> str:
             .replace("__PASSOPEN__", ("%d open levels" % board["pass_open"])
                      if board["pass_open"] else "nothing open yet")
             .replace("__PASSTOTAL__", fmt(pass_total(board["tier"])))
+            .replace("__PASSDOT__", '<i class=rdot title="levels ready to claim"></i>'
+                     if board["pass_open"] else "")
+            .replace("__CNTDOT__", '<i class=rdot title="quests ready to claim"></i>'
+                     if ready else "")
             .replace("__COUNTLINE__",
                      "%s battles on the books \u00b7 %s points"
                      % (fmt(sum(r["stats"]["battles"] for r in board["rooms"])),
@@ -5650,25 +5717,26 @@ __RESET__
   </div>
 </div>
 
-<a class=passcard href="/quests/pass">
-  <div class=passart><span>XP</span><span>PASS</span></div>
-  <div class=rbody><span class=rlabel>__PASSOPEN__ &middot; __PASSTOTAL__ at your tier</span>
-    <h3>The golden pass</h3>
-    <p>Two hundred levels in two laps, claimed by hand, fed only by quest XP. A whole Booster
-    every fourth level, a pack every twenty-fifth, the whole shelf at the hundredth and a bigger
-    one at the two hundredth.</p>
-    <span class=rgo>Climb it &rarr;</span></div>
-</a>
-
-<a class="passcard cntcard" href="/quests/counter">
-  <div class=passart><span>CNT</span><span>ROOM</span></div>
-  <div class=rbody><span class=rlabel>__COUNTLINE__</span>
-    <h3>The counting room</h3>
-    <p>Press one button and your own Lichess record is walked for Real Humans team battles. Every
-    score is filed in its room, every clock reads from its own opening bell, and the seven rooms
-    below update themselves.</p>
-    <span class=rgo>Count my battles &rarr;</span></div>
-</a>
+<div class=bigportals>
+  <a class="bigportal" href="/quests/pass" style="--pacc:#f2c14e">
+    __PASSDOT__<img src="/art/portal-pass.webp" alt="" loading=lazy>
+    <div class=btxt><span class=blab>__PASSOPEN__ &middot; __PASSTOTAL__ at your tier</span>
+      <h3>The golden pass</h3>
+      <p>Two hundred levels in two laps, claimed by hand, fed only by quest XP. A whole Booster
+      every fourth level, a pack every twenty-fifth, the whole shelf at the hundredth and a bigger
+      one at the two hundredth.</p>
+      <span class=bgo>Climb it &rarr;</span></div>
+  </a>
+  <a class="bigportal" href="/quests/counter" style="--pacc:#8fd3e8">
+    __CNTDOT__<img src="/art/portal-counter.webp" alt="" loading=lazy>
+    <div class=btxt><span class=blab>__COUNTLINE__</span>
+      <h3>The counting room</h3>
+      <p>One button and your own Lichess record is walked for Real Humans team battles. Every score
+      is filed in its room, every clock reads from its own opening bell, and the seven rooms below
+      update themselves.</p>
+      <span class=bgo>Count my battles &rarr;</span></div>
+  </a>
+</div>
 
 <div class=rooms>__ROOMS__</div>
 
@@ -6087,8 +6155,12 @@ document.addEventListener('submit', async function(ev){
   ev.preventDefault();
   try {
     var d = await post('/api/quests/claim', {key: form.getAttribute('data-key')});
-    var won = (d.won || []).reduce(function(a, w){ return a + (w.bits || 0); }, 0);
-    toast('+' + money(won) + ' BITS');
+    // one quest, so `won` is the claim itself: a name, its BITS, its XP and whatever it handed
+    // over. Reading it as a list threw before the page could redraw, which is what put a red
+    // error over a claim that had in fact been paid.
+    var won = d.won || {};
+    toast('Claimed ' + (won.name || 'the quest') + ' \u00b7 +' + money(won.bits) + ' BITS \u00b7 +' +
+          money(won.xp) + ' XP');
     var fresh = await (await fetch('/api/counter.json')).json();
     render(fresh);
   } catch (e) { toast(e.message, true); }
@@ -6899,9 +6971,9 @@ body[data-w="4"]{--acc:#e6b768;--acc2:#8a5f22;--glow:rgba(230,183,104,.4);
   box-shadow:0 20px 50px -30px var(--acc)}
 .roomcard img{display:block;width:100%;height:auto;aspect-ratio:16/9;object-fit:cover}
 .rbody{padding:14px 16px 16px}
-.roomcard h3,.passcard h3{font-family:Georgia,serif;font-weight:400;font-size:1.2rem;
+.roomcard h3{font-family:Georgia,serif;font-weight:400;font-size:1.2rem;
   margin:4px 0 6px;color:var(--acc)}
-.roomcard p,.passcard p{color:var(--muted);font-size:.86rem;margin:0 0 10px}
+.roomcard p{color:var(--muted);font-size:.86rem;margin:0 0 10px}
 .rlabel{font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
 /* a room with something waiting says so from the corner */
 .rdot{position:absolute;top:11px;right:11px;width:12px;height:12px;border-radius:50%;
@@ -6913,17 +6985,23 @@ body[data-w="4"]{--acc:#e6b768;--acc2:#8a5f22;--glow:rgba(230,183,104,.4);
 @media (prefers-reduced-motion: reduce){.rdot{animation:none}}
 .rgo{font-size:.84rem;color:var(--acc)}
 
-.passcard{display:flex;gap:18px;align-items:center;margin-top:18px;padding:16px;
-  border:1px solid rgba(247,215,122,.45);border-radius:18px;text-decoration:none;
-  color:var(--ink);background:linear-gradient(120deg,rgba(247,215,122,.10),rgba(247,215,122,.02)
-  55%,rgba(255,255,255,.01))}
-.passcard:hover{border-color:#f7d97a}
-.passart{flex:none;width:96px;height:96px;border-radius:14px;display:flex;flex-direction:column;
-  align-items:center;justify-content:center;gap:2px;
-  background:linear-gradient(160deg,#f7e3a3,#c9a43c 55%,#8a6620);color:#2a1e06;
-  font-family:Georgia,serif;font-weight:700;letter-spacing:.06em;
-  box-shadow:0 10px 30px -14px #f7d97a}
-.passart span{font-size:.95rem}
+/* The two doors above the rooms: the same shape as a room card, a size up, each in its own
+   colour so the palace reads as two great houses and seven halls. */
+.bigportals{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:18px;
+  margin:20px 0 26px}
+.bigportal{position:relative;display:flex;flex-direction:column;border:1px solid var(--line);
+  border-radius:20px;overflow:hidden;text-decoration:none;color:var(--ink);background:#12100c;
+  transition:transform .2s ease,border-color .2s ease,box-shadow .2s ease}
+.bigportal:hover{transform:translateY(-3px);border-color:var(--pacc);
+  box-shadow:0 24px 60px -30px var(--pacc)}
+.bigportal img{display:block;width:100%;height:auto;aspect-ratio:16/9;object-fit:cover}
+.bigportal .btxt{padding:16px 20px 20px}
+.bigportal h3{font-family:Georgia,serif;font-weight:400;font-size:1.52rem;margin:6px 0 8px;
+  color:var(--pacc)}
+.bigportal p{color:var(--muted);font-size:.93rem;line-height:1.55;margin:0 0 12px}
+.bigportal .blab{font-size:.68rem;letter-spacing:.14em;text-transform:uppercase;
+  color:var(--muted)}
+.bigportal .bgo{font-size:.9rem;color:var(--pacc)}
 
 .resetform{margin:0}
 .resetform button{border-color:rgba(248,113,113,.45);color:#fca5a5;padding:7px 12px;
@@ -7643,23 +7721,26 @@ def admin_live(request: Request, db=Depends(get_db)):
 
 
 def quest_card(db, user) -> dict:
-    """The quests half of the card: the tier, the pass, the seven rooms, and what is in hand."""
+    """The quests half of the card: the tier, the pass, the seven rooms, and what is in hand.
+
+    Everything here is read off `quest_board`, the same call the palace and the rooms are drawn
+    from, so the card can never say "21 ready" over a room with nothing to claim. Counting done
+    quests against all-time points instead of each card's own window is exactly the bug that
+    used to make it say that.
+    """
     tier = quest_tier_of(db, user)
     claimed = claims_of(db, user.id)
+    board = quest_board(db, user)
     rooms = []
     ready = 0
-    for room in QUEST_ROOMS:
-        stats = room_stats(db, user.id, room["key"])
+    for room in board["rooms"]:
+        stats = room["stats"]
         mine = [k for k in claimed if k.startswith(room["key"] + ".")]
-        open_ = 0
-        for t in range(1, tier + 1):
-            for spec in quest_specs(room["key"], t):
-                if spec["key"] not in claimed and quest_done(stats, spec):
-                    open_ += 1
+        open_ = sum(1 for q in room["quests"] if q["progress"]["done"] and not q["claimed"])
         ready += open_
         rooms.append({"key": room["key"], "name": room["name"],
                       "unit": room["unit"],
-                      "unit_plural": "days" if room["unit"] == "day" else "battles",
+                      "unit_plural": room["unit_plural"],
                       "points": stats["points"], "count": stats["count"],
                       "best": stats["best"], "longest": stats["longest"],
                       "battles": stats["battles"], "claimed": len(mine),
@@ -7735,6 +7816,24 @@ def player_stats(db, user) -> dict:
                          "unit": p["unit"]})
 
     frags = fragments_of(db, uid)
+    quests = quest_card(db, user)
+    # What each world has paid, kept apart. Overall adds the two together and shows nothing of
+    # its own: every BITS, every Booster, every fragment belongs to one world or the other.
+    led = {reason: int(total or 0) for reason, total in db.execute(
+        select(Ledger.reason, func.coalesce(func.sum(Ledger.delta), 0))
+        .where(Ledger.user_id == uid).group_by(Ledger.reason)).all()}
+    worlds = {}
+    for name, palace in (("spins", False), ("quests", True)):
+        items = world_items(db, uid, quests=palace)
+        loose = world_fragments(db, uid, quests=palace)
+        worlds[name] = {
+            "bits": (quests["bits_quests"] + quests["bits_pass"]) if palace
+                    else led.get("payout", 0) + led.get("jackpot", 0),
+            "items": items, "fragments": loose,
+            "item_qty": sum(i["qty"] for i in items),
+            "frag_qty": sum(f["qty"] for f in loose),
+            "boosters": sum(f["boosters"] for f in loose),
+        }
     since = prizes_since(db)
     owed = award_totals(db, user_id=uid, since=since).get(uid, {})
     ever = award_totals(db, user_id=uid).get(uid, {})
@@ -7763,7 +7862,8 @@ def player_stats(db, user) -> dict:
                       for k in FRAGMENT_ORDER if frags.get(k, 0)],
         "owed": pack(owed),
         "ever": pack(ever),
-        "quests": quest_card(db, user),
+        "quests": quests,
+        "worlds": worlds,
         "summary": {"spins": int(total or 0), "collected": int(collected or 0),
                     "staked": int(staked or 0), "won": int(won or 0),
                     "forfeited": int(forfeited or 0), "best": int(best or 0)},
