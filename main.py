@@ -70,7 +70,8 @@ Rules this file implements
                        or a win rate, so nothing can be sandbagged. A player enters a battle
                        id, Lichess is asked for the score, and claiming recomputes the lot
 * the XP pass        = 200 levels in two laps of a hundred, fed only by quest XP, paid by
-                       hand. A whole Booster every fourth level, a checkpoint every twenty-
+                       hand. A whole Booster, or two x20 fragments, every fourth level; a
+                       checkpoint every twenty-
                        fifth, the whole shelf at the hundredth and the shelf and a spare at the
                        two hundredth. A lap is worth about what that tier has earned in total,
                        the second lap one rung up the shelf (70M and 183M at a Heavenly
@@ -331,6 +332,10 @@ WHEELS = {
         "tag": "Ash and ember. 30,000 BITS a spin, wagers up to x10.",
         "mood": "Nothing about this wheel is steady."},
 }
+
+# Label -> the item key, so a spin record can say "10 fragments" rather than "10 prize".
+SLICE_KEY = {slice_["label"]: slice_.get("key")
+             for wheel in (WHEEL_1, WHEEL_2, WHEEL_3) for slice_ in wheel}
 
 # A wager multiplies what a wheel hands over, not only the money: a x10 on a fragment is
 # ten fragments, which is three Boosters and a fragment towards the next one. Fragments are
@@ -625,6 +630,42 @@ def available_bits(db, user) -> int:
     return int(user.bank_bits or 0) + delta_for(db, user.id, user.applied_through or 0)
 
 
+def ledger_split(db, user_id, after_id=None) -> dict:
+    """BITS by reason: `payout` and `jackpot` from a wheel, `spin` for what a spin cost, and
+    `quest` for everything the palace paid, pass levels included. `after_id` keeps only the
+    rows written since the last Mark applied, which is what "due" means everywhere.
+    """
+    q = (select(Ledger.reason, func.coalesce(func.sum(Ledger.delta), 0))
+         .where(Ledger.user_id == user_id))
+    if after_id is not None:
+        q = q.where(Ledger.id > after_id)
+    return {reason: int(total or 0) for reason, total in db.execute(q.group_by(Ledger.reason)).all()}
+
+
+def bits_blocks(db, user_id, applied_through=0) -> dict:
+    """One player's BITS in two cuts: the career, and what has not reached the bank yet.
+
+    Both cuts come from the same ledger rows, so `due` is a subset of `lifetime` by
+    construction: a row is either at or before the last Mark applied, or after it. The two due
+    blocks add up to delta_for() exactly — that is the figure the admin types into the sheet,
+    so nobody can be told two different numbers in two places.
+    """
+    ever = ledger_split(db, user_id)
+    due = ledger_split(db, user_id, applied_through)
+
+    def block(led, palace=False):
+        if palace:
+            won, spent = int(led.get("quest", 0)), 0
+        else:
+            won, spent = (int(led.get("payout", 0)) + int(led.get("jackpot", 0)),
+                          -int(led.get("spin", 0)))
+        return {"won": won, "spent": spent, "net": won - spent}
+
+    return {"spins": {"lifetime": block(ever), "due": block(due)},
+            "quests": {"lifetime": block(ever, True), "due": block(due, True)},
+            "total_due": sum(due.values())}
+
+
 def meta_get(db, key, default=""):
     row = db.get(Meta, key)
     return row.v if row else default
@@ -757,28 +798,32 @@ def jackpot_take(db) -> int:
 
 
 # --------------------------------------------------------------------------- fragments
-def world_items(db, user_id, quests=False) -> list:
-    """The Boosters and tokens one world has handed over.
+def world_items(db, user_id, quests=False, since=None) -> list:
+    """The whole Boosters, tokens and cosmetics one world has handed over.
 
     A prize the palace paid has no spin behind it; a prize a wheel paid has one. That is the
-    whole of the split, and it is exact: every hand-over goes through `give_award`.
+    whole of the split, and it is exact: every hand-over goes through `give_award`. `since`
+    keeps only what is still owed — same rows, later cut, so nothing can be counted twice.
+    Never returns fragments: those are a balance, not a hand-over.
     """
     q = (select(Award.key, func.coalesce(func.sum(Award.qty), 0))
          .where(Award.user_id == user_id))
     q = q.where(Award.spin_id.is_(None) if quests else Award.spin_id.isnot(None))
+    if since is not None:
+        q = q.where(Award.created_at > since)
     held = {k: int(v or 0) for k, v in db.execute(q.group_by(Award.key)).all()}
-    return [{"key": k, "name": item_name(k), "emoji": item_emoji(k), "qty": v}
-            for k, v in sorted(held.items(),
-                               key=lambda kv: PRIZE_KEYS.index(kv[0])
-                               if kv[0] in PRIZE_KEYS else 99)
-            if v]
+    return [item_row(k, v) for k, v in sorted(held.items(),
+                                              key=lambda kv: PRIZE_KEYS.index(kv[0])
+                                              if kv[0] in PRIZE_KEYS else 99)
+            if v and item_kind(k) != "fragment"]
 
 
 def world_fragments(db, user_id, quests=False) -> list:
-    """Loose fragments, by the world that opened that kind.
+    """The loose fragments of one world, as parts of a Booster and never as Boosters.
 
     A fragment row remembers where the first one of its kind came from (`Fragment.source`), so
-    three parts of the same Booster can never be counted in both worlds at once.
+    the parts of one Booster can never be counted in both worlds at once. `count` is always 0,
+    1 or 2, because three at once become the Booster and leave the balance.
     """
     rows = db.execute(select(Fragment).where(Fragment.user_id == user_id)).scalars().all()
     out = []
@@ -786,9 +831,7 @@ def world_fragments(db, user_id, quests=False) -> list:
         many = int(row.count or 0)
         if not many or ((row.source or "") == "quest") != bool(quests):
             continue
-        out.append({"key": row.key, "name": item_name(row.key), "emoji": item_emoji(row.key),
-                    "qty": many, "parts": many % FRAGMENTS_PER_BOOSTER,
-                    "boosters": many // FRAGMENTS_PER_BOOSTER})
+        out.append(item_row(row.key, many))
     return out
 
 
@@ -2661,12 +2704,51 @@ def emoji_of(label):
     return ""
 
 
-FRAG_NAMES = {"frag_x2": "x2 Fragment", "frag_x3": "x3 Fragment", "frag_x5": "x5 Fragment",
-              "frag_x10": "x10 Fragment", "frag_x20": "x20 Fragment"}
+# ------------------------------------------------------------------ the one vocabulary
+# A Booster is a whole thing the bank hands over: `bits_x20`, one item, one column in the
+# sheet. A fragment is a third of one: `frag_x20`, kept forever, never handed over, never in
+# the sheet. Three fragments of a kind become one Booster by themselves. Every payload row
+# carries `kind`, so a page cannot print a fragment count as if it were Boosters.
+BOOSTER_KEYS = ["bits_x2", "bits_x3", "bits_x5", "bits_x10", "bits_x20",
+                "legacy_x2", "legacy_x3", "legacy_x5", "legacy_x10"]
+TOKEN_KEYS = ["legacy_token"]
+COSMETIC_KEYS = ["static_logo", "moving_logo", "custom_prefix"]
 
 
-def item_name(key):
-    return (ITEMS.get(key) or {}).get("name") or FRAG_NAMES.get(key) or key
+def item_kind(key) -> str:
+    """fragment, booster, token or cosmetic. The only word any other code should branch on."""
+    if key in FRAGMENTS:
+        return "fragment"
+    if key in BOOSTER_KEYS:
+        return "booster"
+    if key in TOKEN_KEYS:
+        return "token"
+    if key in COSMETIC_KEYS:
+        return "cosmetic"
+    return "item"
+
+
+def item_name(key) -> str:
+    """What to call one of these, in the same words wherever it appears.
+
+    A fragment is always "Fragment of <the Booster it builds>", which is exactly what is
+    printed on the wheel, so nobody reads a fragment as the Booster itself.
+    """
+    if key in FRAGMENTS:
+        return "Fragment of %s" % item_name(FRAGMENTS[key])
+    return (ITEMS.get(key) or {}).get("name") or key
+
+
+def item_row(key, qty, **extra) -> dict:
+    """One line of a shelf. Fragments carry `parts` and `needs`; whole items never do."""
+    row = {"key": key, "kind": item_kind(key), "name": item_name(key),
+           "emoji": item_emoji(key), "qty": int(qty or 0)}
+    if key in FRAGMENTS:
+        row["parts"] = int(qty or 0)
+        row["needs"] = FRAGMENTS_PER_BOOSTER
+        row["makes"] = item_name(FRAGMENTS[key])
+    row.update(extra)
+    return row
 
 
 def item_emoji(key):
@@ -3002,10 +3084,30 @@ color:var(--muted);line-height:1.5}
   background:rgba(6,8,13,.86);backdrop-filter:blur(4px)}
 #pmodal.on{display:block}
 .pm-card{max-width:1000px;margin:0 auto;background:var(--panel);border:1px solid var(--line);
-  border-radius:18px;padding:22px}
+  border-radius:18px;padding:22px;border-top:3px solid var(--line)}
+.pm-card.career{border-top-color:#7fb7d6}
+.pm-card.due{border-top-color:#e8c15a}
 .pm-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:4px}
 .pm-name{font-family:Georgia,serif;font-size:1.35rem}
 .pm-x{margin-left:auto;padding:6px 13px;border-radius:10px}
+.pm-flag{font-size:.64rem;letter-spacing:.16em;text-transform:uppercase;border-radius:6px;
+  padding:3px 7px;border:1px solid currentColor}
+.pm-flag.career{color:#9fd0e8}
+.pm-flag.due{color:#f0cf7a}
+.pm-modes{display:flex;gap:0;margin:14px 0 0;border:1px solid var(--line);border-radius:10px;
+  overflow:hidden;width:max-content;max-width:100%}
+.pm-modes button{background:none;border:0;color:var(--muted);font:inherit;font-size:.8rem;
+  letter-spacing:.12em;text-transform:uppercase;padding:8px 20px;cursor:pointer}
+.pm-modes button+button{border-left:1px solid var(--line)}
+.pm-modes button.on{background:rgba(255,255,255,.06);color:var(--ink)}
+.pm-modes button[data-mode=due].on{color:#f0cf7a;background:rgba(232,193,90,.12)}
+.pm-banner{margin:10px 0 0;border-radius:10px;padding:9px 13px;font-size:.84rem;
+  line-height:1.5;border:1px solid var(--line)}
+.pm-banner b{letter-spacing:.14em;font-size:.72rem;margin-right:8px}
+.pm-banner.career{background:rgba(127,183,214,.09);border-color:rgba(127,183,214,.35)}
+.pm-banner.career b{color:#9fd0e8}
+.pm-banner.due{background:rgba(232,193,90,.1);border-color:rgba(232,193,90,.4)}
+.pm-banner.due b{color:#f0cf7a}
 .pm-tabs{display:flex;gap:4px;margin:14px 0 0;border-bottom:1px solid var(--line)}
 .pm-tabs button{background:none;border:0;border-bottom:2px solid transparent;color:var(--muted);
   font:inherit;font-size:.86rem;letter-spacing:.06em;text-transform:uppercase;
@@ -3020,9 +3122,13 @@ color:var(--muted);line-height:1.5}
   color:var(--muted)}
 .pm-sum b{font-size:1.05rem;font-variant-numeric:tabular-nums}
 .pm-sec{margin:18px 0 6px}
+.mchip{display:inline-block;font-size:.58rem;letter-spacing:.14em;text-transform:uppercase;
+  border-radius:5px;padding:1px 6px;margin-right:7px;vertical-align:1px;border:1px solid}
+.mchip.career{color:#9fd0e8;border-color:rgba(127,183,214,.45)}
+.mchip.due{color:#f0cf7a;border-color:rgba(232,193,90,.5)}
 .pm-two{display:grid;grid-template-columns:1fr 1fr;gap:18px}
 @media(max-width:760px){.pm-two{grid-template-columns:1fr}}
-.frag{display:grid;grid-template-columns:24px minmax(0,1fr) auto;gap:8px;align-items:center;
+.frag{display:grid;grid-template-columns:24px minmax(0,1fr) auto auto;gap:8px;align-items:center;
   padding:6px 0;border-bottom:1px solid rgba(255,255,255,.05);font-size:.88rem}
 .pips{display:inline-flex;gap:4px;margin-left:8px;vertical-align:middle}
 .pips i{width:9px;height:9px;border-radius:50%;background:rgba(255,255,255,.14);
@@ -3031,12 +3137,14 @@ color:var(--muted);line-height:1.5}
 .pm-table{max-height:46vh;overflow:auto;border-top:1px solid var(--line)}
 .pm-table th{position:sticky;top:0;background:var(--panel);z-index:1}
 .pm-bad{color:#fca5a5}
-.pm-wheels{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
-.pm-wheels div{border:1px solid var(--line);border-radius:12px;padding:8px 12px;font-size:.84rem}
-.pm-wheels b{color:var(--acc)}
+.pm-wheels{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;
+  margin:8px 0 0}
+.pm-wheels div{border:1px solid var(--line);border-radius:12px;padding:9px 11px;font-size:.76rem;
+  color:var(--muted);line-height:1.5}
+.pm-wheels b{color:var(--ink);font-size:.86rem}
 .pm-wheels .off{opacity:.55}
-.pm-fold{margin:14px 0 0;border:1px solid var(--line);border-radius:12px;overflow:hidden}
-.pm-fold>summary{cursor:pointer;padding:10px 14px;font-size:.72rem;letter-spacing:.14em;
+.pm-fold{margin-top:12px;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.pm-fold>summary{cursor:pointer;padding:11px 14px;font-size:.72rem;letter-spacing:.14em;
   text-transform:uppercase;color:var(--muted);list-style:none;background:rgba(255,255,255,.02)}
 .pm-fold>summary::-webkit-details-marker{display:none}
 .pm-fold>summary:hover{color:var(--ink)}
@@ -3059,13 +3167,20 @@ color:var(--muted);line-height:1.5}
   text-transform:uppercase;display:block}
 </style>
 <div id=pmodal role=dialog aria-modal=true aria-label="Player">
-  <div class=pm-card>
+  <div class="pm-card career" id=pmCard>
     <div class=pm-head>
       <span class=pm-name id=pmName>&mdash;</span>
-      <span class=pill id=pmRank></span>
-      <span class=pill id=pmTitle></span>
+      <span class="pill" id=pmRank></span>
+      <span class="pill" id=pmTitle></span>
+      <span class="pm-flag career" id=pmModeFlag>Career</span>
       <button class=pm-x id=pmClose type=button>Close &times;</button>
     </div>
+    <div class=pm-modes id=pmModes>
+      <button type=button data-mode=career class=on>Career</button>
+      <button type=button data-mode=due>Due</button>
+    </div>
+    <div class="pm-banner career" id=pmBanner></div>
+
     <div class=pm-tabs id=pmTabs>
       <button type=button data-tab=overall class=on>Overall</button>
       <button type=button data-tab=spins>Spins</button>
@@ -3076,34 +3191,36 @@ color:var(--muted);line-height:1.5}
       <div class=pm-sum id=pmSum></div>
       <div class=pm-two>
         <div>
-          <div class="lab pm-sec">From the wheels</div>
+          <div class="lab pm-sec"><span class=mchip>Career</span>From the wheels</div>
           <div id=pmWorldSpins></div>
         </div>
         <div>
-          <div class="lab pm-sec">From the palace</div>
+          <div class="lab pm-sec"><span class=mchip>Career</span>From the palace</div>
           <div id=pmWorldQuests></div>
         </div>
       </div>
-      <p class=hint style="margin:10px 0 0">Overall adds those two columns and nothing else. Three
-      fragments of a kind make the Booster on their own, in whichever world opened that kind.</p>
+      <p class=hint style="margin:10px 0 0">A fragment is a third of a Booster: it never reaches
+      the bank and it is never counted as one. Three fragments of a kind become the Booster by
+      themselves, and that Booster is what the lists above carry.</p>
       <div class=pm-two>
         <div>
-          <div class="lab pm-sec">Owed to you</div>
+          <div class="lab pm-sec"><span class=mchip>Career</span><span id=pmListTitle>Whole items</span></div>
           <div id=pmOwed></div>
         </div>
         <div>
-          <div class="lab pm-sec">Won in total</div>
+          <div class="lab pm-sec"><span class=mchip>Career</span>Fragments in hand</div>
           <div id=pmEver class=hint></div>
         </div>
       </div>
     </section>
 
     <section class=pane data-pane=spins>
-      <div class="lab pm-sec">Wheels</div>
+      <div class="lab pm-sec"><span class=mchip>Career</span>Wheels</div>
       <div class=pm-wheels id=pmWheels></div>
       <div class=pm-sum id=pmSpinSum></div>
-      <div class="lab pm-sec">What the wheels have handed over</div>
+      <div class="lab pm-sec"><span class=mchip>Career</span>Wheels: whole Boosters and tokens</div>
       <div id=pmSpinAssets></div>
+      <div class="lab pm-sec"><span class=mchip>Career</span>Every spin on record</div>
       <div class=pm-table>
         <table>
           <thead><tr><th>When</th><th>Wheel</th><th>Wager</th><th>Landed</th><th>Status</th>
@@ -3117,22 +3234,22 @@ color:var(--muted);line-height:1.5}
       <div class=pm-sum id=pmQuestSum></div>
 
       <details class=pm-fold open>
-        <summary>Where the BITS came from</summary>
+        <summary><span class=mchip>Career</span>Where the BITS came from</summary>
         <div class=pm-foldbody id=pmSources></div>
       </details>
 
       <details class=pm-fold>
-        <summary>Boosters, fragments and tokens</summary>
+        <summary><span class=mchip>Career</span>Whole Boosters, tokens and fragments</summary>
         <div class=pm-foldbody id=pmAssets></div>
       </details>
 
       <details class=pm-fold open>
-        <summary>The seven rooms</summary>
+        <summary><span class=mchip>Career</span>The seven rooms</summary>
         <div class=pm-rooms id=pmRooms></div>
       </details>
 
       <details class=pm-fold>
-        <summary>The pass, level by level</summary>
+        <summary><span class=mchip>Career</span>The pass, level by level</summary>
         <div class=pm-foldbody id=pmPass></div>
       </details>
     </section>
@@ -3141,6 +3258,14 @@ color:var(--muted);line-height:1.5}
 <script>
 (function(){
   var pm = document.getElementById('pmodal');
+  var DATA = null, MODE = 'career';
+  var WORD = {career: 'Career', due: 'Due'};
+  var NOTE = {
+    career: 'everything this player has ever earned, whether or not it has reached the bank. ' +
+            'Spins they paid for are shown on their own.',
+    due: 'only what has not reached the bank yet. This is the next update and nothing else: ' +
+         'a due row is a career row that has not been applied, never a second helping of it.'
+  };
   function esc(v){
     return String(v == null ? '' : v).replace(/[&<>"]/g, function(c){
       return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];
@@ -3150,11 +3275,22 @@ color:var(--muted);line-height:1.5}
   function badge(w){
     return '<span class="wtag w' + w + '">' + ['', 'I', 'II', 'III'][w || 1] + '</span>';
   }
+  function pips(parts, needs){
+    var out = '';
+    for (var i = 0; i < (needs || 3); i++) out += '<i class="' + (i < parts ? 'on' : '') + '"></i>';
+    return '<span class=pips>' + out + '</span>';
+  }
+  /* one quantity, one wording: a fragment is "2 of 3", a whole item is "× 2" */
+  function qtyOf(a){
+    return a.kind === 'fragment'
+      ? money(a.parts) + ' of ' + money(a.needs)
+      : '\\u00d7 ' + money(a.qty);
+  }
   function list(box, pairs, empty){
     if (!pairs.length) { box.innerHTML = '<div class=hint>' + empty + '</div>'; return; }
     box.innerHTML = pairs.map(function(p){
       return '<div class=frag><span>' + p[0] + '</span><b>' + esc(p[1]) + '</b>' +
-        '<span class=mono>' + money(p[2]) + '</span></div>';
+        '<span class=mono>' + p[2] + '</span><span>' + (p[3] || '') + '</span></div>';
     }).join('');
   }
   function boxes(box, pairs){
@@ -3170,20 +3306,49 @@ color:var(--muted);line-height:1.5}
         '<b>' + r[1] + '</b></div>';
     }).join('');
   }
-  /* one world's shelf: its BITS, then every Booster and token, then its loose fragments */
-  function worldRows(w){
-    var rows = [['BITS paid', money(w.bits), '']];
-    (w.items || []).forEach(function(a){
-      rows.push(['<span class=mono>' + a.emoji + '</span> ' + esc(a.name), money(a.qty),
-                 'in hand']);
+  function itemLines(items){
+    return (items || []).map(function(a){
+      return ['<span class=mono>' + a.emoji + '</span> ' + esc(a.name), qtyOf(a), '',
+              a.kind === 'fragment' ? pips(a.parts, a.needs) : ''];
+    });
+  }
+  function fragLines(frags){
+    return (frags || []).map(function(f){
+      return ['<span class=mono>' + f.emoji + '</span> ' + esc(f.name),
+              money(f.parts) + ' of ' + money(f.needs), '', pips(f.parts, f.needs)];
+    });
+  }
+  /* one world's column: its BITS for this cut, then whole items, then loose fragments */
+  function worldRows(w, cut){
+    var box = w[cut] || {}, b = box.bits || {}, rows = [];
+    rows.push([cut === 'due' ? 'BITS due' : 'BITS paid', money(b.won), '']);
+    if (b.spent) rows.push(['BITS spent on spins', '\\u2212' + money(b.spent), '']);
+    if (b.spent) rows.push(['BITS net', money(b.net), '']);
+    (box.items || []).forEach(function(a){
+      rows.push(['<span class=mono>' + a.emoji + '</span> ' + esc(a.name),
+                 '\\u00d7 ' + money(a.qty), 'whole']);
     });
     (w.fragments || []).forEach(function(f){
-      var pips = '';
-      for (var i = 0; i < 3; i++) pips += '<i class="' + (i < f.parts ? 'on' : '') + '"></i>';
-      rows.push(['<span class=mono>' + f.emoji + '</span> ' + esc(f.name), money(f.qty) + ' / 3',
-                 '<span class=pips>' + pips + '</span>']);
+      rows.push(['<span class=mono>' + f.emoji + '</span> ' + esc(f.name),
+                 money(f.parts) + ' of ' + money(f.needs), pips(f.parts, f.needs)]);
     });
     return rows;
+  }
+  function mark(){
+    document.querySelectorAll('#pmodal .mchip').forEach(function(c){
+      c.textContent = WORD[MODE];
+      c.className = 'mchip ' + MODE;
+    });
+    var flag = document.getElementById('pmModeFlag');
+    flag.textContent = WORD[MODE];
+    flag.className = 'pm-flag ' + MODE;
+    document.getElementById('pmCard').className = 'pm-card ' + MODE;
+    var banner = document.getElementById('pmBanner');
+    banner.className = 'pm-banner ' + MODE;
+    banner.innerHTML = '<b>' + (MODE === 'due' ? 'DUE NOW' : 'CAREER') + '</b> ' + esc(NOTE[MODE]);
+    document.querySelectorAll('#pmModes button').forEach(function(b){
+      b.classList.toggle('on', b.getAttribute('data-mode') === MODE);
+    });
   }
   function tab(name){
     document.querySelectorAll('#pmTabs button').forEach(function(b){
@@ -3196,109 +3361,132 @@ color:var(--muted);line-height:1.5}
   document.querySelectorAll('#pmTabs button').forEach(function(b){
     b.addEventListener('click', function(){ tab(b.getAttribute('data-tab')); });
   });
+  document.querySelectorAll('#pmModes button').forEach(function(b){
+    b.addEventListener('click', function(){
+      MODE = b.getAttribute('data-mode') === 'due' ? 'due' : 'career';
+      render();
+    });
+  });
 
-  async function open(url, which){
-    var r = await fetch(url, {cache: 'no-store'});
-    if (!r.ok) { alert('Could not load those stats.'); return; }
-    var d = await r.json(), s = d.summary, q = d.quests || {};
+  function render(){
+    var d = DATA, s = d.summary || {}, q = d.quests || {}, w = d.worlds || {};
+    var ws = w.spins || {}, wq = w.quests || {};
+    var career = MODE === 'career', cut = career ? 'lifetime' : 'due';
+    var wsB = (ws[cut] || {}).bits || {}, wqB = (wq[cut] || {}).bits || {};
+    var wsN = (ws[cut] || {}).item_qty || 0, wqN = (wq[cut] || {}).item_qty || 0;
+    var frags = (ws.frag_qty || 0) + (wq.frag_qty || 0);
+    var since = d.counts_since || {};
+
     document.getElementById('pmName').textContent = '@' + d.display;
     document.getElementById('pmRank').textContent = d.rank || 'no rank';
     document.getElementById('pmTitle').textContent = d.title || 'no title';
 
-    /* ---- overall: the two worlds, added up and nothing more ---- */
-    var w = d.worlds || {}, ws = w.spins || {}, wq = w.quests || {};
-    boxes(document.getElementById('pmSum'), [
-      ['BITS, both worlds', money((ws.bits || 0) + (wq.bits || 0))],
-      ['From the wheels', money(ws.bits)],
-      ['From the palace', money(wq.bits)],
-      ['Boosters &amp; tokens', money((ws.item_qty || 0) + (wq.item_qty || 0))],
-      ['Fragments', money((ws.frag_qty || 0) + (wq.frag_qty || 0))],
+    /* ---- overall ---- */
+    boxes(document.getElementById('pmSum'), career ? [
+      ['BITS won, both worlds', money(wsB.won + wqB.won)],
+      ['From the wheels', money(wsB.won)],
+      ['From the palace', money(wqB.won)],
+      ['Spent on spins', money(wsB.spent || 0)],
+      ['Whole Boosters &amp; tokens', money(wsN + wqN)],
+      ['Fragments in hand', money(frags)],
       ['Spins', money(s.spins)],
       ['Quests claimed', money(q.claimed)],
       ['Pass level', money(q.level) + ' / ' + money(q.pass_levels)],
       ['In the bank', money(d.bank)],
       ['Available now', money(d.delta)]
+    ] : [
+      ['BITS due now', money(d.delta)],
+      ['From the wheels', money(wsB.net || 0)],
+      ['From the palace', money(wqB.net || 0)],
+      ['Whole Boosters &amp; tokens', money(wsN + wqN)],
+      ['Fragments in hand', money(frags)],
+      ['Claims since the update', money(since.claims)],
+      ['Pass levels since', money(since.levels)],
+      ['Bank after the update', money(d.bank + d.delta)],
+      ['Last update', d.due_since ? new Date(d.due_since).toLocaleDateString() : 'never']
     ]);
-    lines(document.getElementById('pmWorldSpins'), worldRows(ws), 'Nothing from the wheels yet.');
-    lines(document.getElementById('pmWorldQuests'), worldRows(wq), 'Nothing from the palace yet.');
-
-    list(document.getElementById('pmOwed'),
-         d.owed.map(function(o){ return [o.emoji, o.name, o.qty]; }),
-         'Nothing owed right now.');
-    document.getElementById('pmEver').innerHTML = d.ever.length
-      ? d.ever.map(function(o){ return o.emoji + ' ' + esc(o.name) + ' \u00d7 ' + money(o.qty); })
-          .join(' \u00b7 ')
-      : 'Nothing ever won.';
+    lines(document.getElementById('pmWorldSpins'), worldRows(ws, cut), 'Nothing from the wheels yet.');
+    lines(document.getElementById('pmWorldQuests'), worldRows(wq, cut), 'Nothing from the palace yet.');
+    document.getElementById('pmListTitle').textContent =
+      career ? 'Whole Boosters and tokens, everything ever' : 'Whole Boosters and tokens due';
+    list(document.getElementById('pmOwed'), itemLines(career ? d.ever : d.owed),
+         career ? 'Nothing won yet.' : 'Nothing owed right now.');
+    list(document.getElementById('pmEver'), fragLines(d.fragments || []),
+         'No loose fragments. Three of a kind become the Booster, so at most two of each sit here.');
 
     /* ---- spins ---- */
-    document.getElementById('pmWheels').innerHTML = d.progress.map(function(p){
-      var open = p.unlocked;
-      return '<div class="' + (open ? '' : 'off') + '">' + p.numeral + ' \u00b7 ' + p.name +
-        '<br><b>' + (open ? 'open' : 'locked') + '</b> \u00b7 ' +
+    document.getElementById('pmWheels').innerHTML = (d.progress || []).map(function(p){
+      return '<div class="' + (p.unlocked ? '' : 'off') + '">' + p.numeral + ' \\u00b7 ' + p.name +
+        '<br><b>' + (p.unlocked ? 'open' : 'locked') + '</b> \\u00b7 ' +
         money(p.have) + ' / ' + money(p.need) + ' ' + p.unit + '</div>';
     }).join('');
-    boxes(document.getElementById('pmSpinSum'), [
+    boxes(document.getElementById('pmSpinSum'), career ? [
       ['Collected', money(s.collected)], ['Left early', money(s.forfeited)],
       ['Staked', money(s.staked)], ['Paid back', money(s.won)],
       ['Net', money(s.won - s.staked)], ['Biggest win', money(s.best)]
+    ] : [
+      ['BITS won', money(wsB.won || 0)], ['Spent on spins', money(wsB.spent || 0)],
+      ['BITS due', money(wsB.net || 0)]
     ]);
-    lines(document.getElementById('pmSpinAssets'), worldRows(ws),
-          'Nothing from the wheels yet.');
-    document.getElementById('pmBody').innerHTML = d.spins.map(function(x){
-      var wtag = badge(x.wheel);
+    list(document.getElementById('pmSpinAssets'),
+         itemLines((ws[cut] || {}).items),
+         career ? 'The wheels have handed over no Boosters yet.'
+                : 'Nothing owed from the wheels right now.');
+    document.getElementById('pmBody').innerHTML = (d.spins || []).map(function(x){
       var what;
-      if (x.status === 'settled') {
-        what = x.emoji + ' ' + esc(x.label);
-        if (x.kind === 'item') what += ' &times; ' + money(x.prize_qty) + (x.note ? ' (' + esc(x.note) + ')' : '');
-        if (x.kind === 'free') what += ' &rarr; ' + money(x.prize_qty) + ' free';
+      if (x.status === 'pending' || x.status === 'won') {
+        what = esc(x.label) + (x.prize_qty > 1 ? ' \\u00d7 ' + money(x.prize_qty) : '');
       } else if (x.status === 'forfeited') {
-        what = '\U0001F621 left';
+        what = '\\U0001F621 left';
       } else {
         what = 'still turning';
       }
       var paid = x.status === 'settled'
-        ? (x.kind === 'item' || x.kind === 'free' ? money(x.prize_qty) + ' prize'
-           : '+' + money(x.payout))
+        ? (x.item === 'fragment'
+           ? money(x.prize_qty) + (x.prize_qty === 1 ? ' fragment' : ' fragments')
+           : (x.kind === 'item' || x.kind === 'free' ? money(x.prize_qty) + ' prize'
+              : '+' + money(x.payout)))
         : '&mdash;';
       return '<tr><td class=mono>' + new Date(x.when).toLocaleString() + '</td>' +
-        '<td>' + wtag + '</td><td class=mono>x' + money(x.wager) + (x.free ? ' free' : '') + '</td>' +
+        '<td>' + badge(x.wheel) + '</td><td class=mono>x' + money(x.wager) +
+        (x.free ? ' free' : '') + '</td>' +
         '<td>' + what + '</td>' +
         '<td' + (x.status === 'forfeited' ? ' class=pm-bad' : '') + '>' + esc(x.status) + '</td>' +
         '<td class=mono>' + (x.cost ? '-' + money(x.cost) : 'free') + '</td>' +
         '<td class=mono>' + paid + '</td></tr>';
     }).join('') || '<tr><td colspan=7 class=hint>No spins yet.</td></tr>';
 
-    /* ---- quests: what was earned, from where, and what is in hand ---- */
-    boxes(document.getElementById('pmQuestSum'), [
-      ['Tier', money(q.tier) + ' \u00b7 ' + esc(q.tier_name || '')],
+    /* ---- quests ---- */
+    boxes(document.getElementById('pmQuestSum'), career ? [
+      ['Tier', money(q.tier) + ' \\u00b7 ' + esc(q.tier_name || '')],
       ['XP', money(q.xp) + ' / ' + money(q.pass_total)],
       ['Pass level', money(q.level) + ' / ' + money(q.pass_levels)],
       ['Quests claimed', money(q.claimed)],
-      ['BITS from quests', money(q.bits_quests)],
+      ['BITS from quests', money(q.bits_claims)],
       ['BITS from the pass', money(q.bits_pass)],
-      ['Ready to claim', money(q.open)],
-      ['Boosters &amp; tokens', money(wq.item_qty || 0)],
-      ['Fragments', money(wq.frag_qty || 0)]
+      ['BITS from the palace', money(q.bits_palace)],
+      ['Whole Boosters &amp; tokens', money(wqN)],
+      ['Fragments in hand', money(wq.frag_qty || 0)]
+    ] : [
+      ['BITS due from the palace', money(wqB.net || 0)],
+      ['Quests claimed since', money(since.claims)],
+      ['Pass levels since', money(since.levels)],
+      ['Whole Boosters &amp; tokens', money(wqN)],
+      ['Fragments in hand', money(wq.frag_qty || 0)]
     ]);
-    lines(document.getElementById('pmSources'), [
-      ['Quests handed in', money(q.bits_quests) + ' BITS', money(q.claimed) + ' claimed'],
-      ['XP Pass', money(q.bits_pass) + ' BITS', money(q.pass_done) + ' of ' +
-        money(q.pass_levels) + ' levels'],
-      ['Everything', money(q.bits_all) + ' BITS', 'at your tier today']
+    lines(document.getElementById('pmSources'), career ? [
+      ['Quests handed in', money(q.claimed), money(q.bits_claims) + ' BITS'],
+      ['XP Pass levels taken', money(q.pass_done), money(q.bits_pass) + ' BITS'],
+      ['Everything the palace paid', '', money(q.bits_palace) + ' BITS']
+    ] : [
+      ['Quests handed in since', money(since.claims), ''],
+      ['XP Pass levels since', money(since.levels), ''],
+      ['BITS due from the palace', '', money(wqB.net || 0) + ' BITS']
     ]);
-    var assets = (wq.items || []).map(function(a){
-      return ['<span class=mono>' + a.emoji + '</span> ' + esc(a.name), money(a.qty) + ' in hand',
-              ''];
-    }).concat((wq.fragments || []).map(function(f){
-      var pips = '';
-      for (var i = 0; i < 3; i++) pips += '<i class="' + (i < f.parts ? 'on' : '') + '"></i>';
-      return ['<span class=mono>' + f.emoji + '</span> ' + esc(f.name),
-              money(f.qty) + ' \u00b7 ' + money(f.boosters) + ' Booster' +
-              (f.boosters === 1 ? '' : 's'),
-              '<span class=pips>' + pips + '</span>'];
-    }));
-    lines(document.getElementById('pmAssets'), assets,
-          'Nothing from the palace yet. Three fragments of a kind make a Booster.');
+    var assets = itemLines((wq[cut] || {}).items).concat(fragLines(wq.fragments));
+    list(document.getElementById('pmAssets'), assets,
+         career ? 'Nothing from the palace yet. Three fragments of a kind make a Booster.'
+                : 'Nothing owed from the palace right now.');
     document.getElementById('pmRooms').innerHTML = (q.rooms || []).map(function(r){
       return '<div class=pm-room><span class=rn>' + esc(r.name) + '</span>' +
         '<span><b>' + money(r.points) + '</b><i>points</i></span>' +
@@ -3310,12 +3498,20 @@ color:var(--muted);line-height:1.5}
     lines(document.getElementById('pmPass'), [
       ['Levels taken', money(q.pass_done) + ' / ' + money(q.pass_levels),
        money(q.bits_pass) + ' BITS so far'],
-      ['Next level', money(nx.level) + ' \u00b7 ' + money(nx.xp) + ' XP',
+      ['Next level', money(nx.level) + ' \\u00b7 ' + money(nx.xp) + ' XP',
        nx.open ? 'open now' : money(Math.max(0, nx.xp - q.xp)) + ' XP to go'],
       ['It pays', money(nx.bits) + ' BITS at tier ' + money(q.tier),
-       (nx.items || []).map(function(i){ return i.emoji + ' ' + esc(i.name); }).join(' \u00b7 ')]
+       (nx.items || []).map(function(i){ return i.emoji + ' ' + esc(i.phrase || i.name); })
+         .join(' \\u00b7 ')]
     ]);
+    mark();
+  }
 
+  async function open(url, which){
+    var r = await fetch(url, {cache: 'no-store'});
+    if (!r.ok) { alert('Could not load those stats.'); return; }
+    DATA = await r.json();
+    render();
     pm.classList.add('on');
     tab(which || 'overall');
   }
@@ -4591,8 +4787,9 @@ PASS_PACKS = {25: {"bits_x2": 1, "bits_x3": 1, "frag_x20": 2},
               175: {"bits_x10": 1, "legacy_x10": 1, "frag_x20": 5},
               PASS_LEVELS: dict(FINAL_BUNDLE_2, frag_x20=8)}
 
-# The rotation the every-fourth levels walk through: a whole Booster each time, with a stack of
-# x20 fragments thrown in often enough to be a small surprise.
+# The rotation the every-fourth levels walk through. Twelve of the sixteen hand over a whole
+# Booster; four of them hand over two x20 fragments instead, which is a part of a Booster and
+# must never be described as one.
 PASS_SMALL = ["bits_x2", "frag_x20", "bits_x2", "bits_x3", "legacy_x2", "frag_x20",
               "bits_x3", "bits_x5", "legacy_x3", "frag_x20", "bits_x5", "bits_x10",
               "legacy_x5", "frag_x20", "bits_x10", "legacy_x10"]
@@ -4787,8 +4984,23 @@ def pass_taken(db, user_id) -> set:
     return {int(r[0]) for r in rows if r[0] is not None}
 
 
+NUM_WORDS = ["no", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine",
+             "Ten", "Eleven", "Twelve"]
+
+
+def item_phrase(key, qty) -> str:
+    """How to say one hand-over out loud: "Two x20 BITS Boosters", "Two Fragments of x20..."."""
+    many = int(qty or 0)
+    word = NUM_WORDS[many] if 0 < many < len(NUM_WORDS) else "{:,}".format(many)
+    if key in FRAGMENTS:
+        # the plural goes on "Fragment", never on the Booster it is a part of
+        return "%s Fragment%s of %s" % (word, "" if many == 1 else "s", item_name(FRAGMENTS[key]))
+    return "%s %s%s" % (word, item_name(key), "" if many == 1 else "s")
+
+
 def _item_list(mapping) -> list:
-    return [{"key": k, "name": item_name(k), "emoji": item_emoji(k), "qty": int(q)}
+    return [{"key": k, "name": item_name(k), "emoji": item_emoji(k), "qty": int(q),
+             "kind": item_kind(k), "phrase": item_phrase(k, q)}
             for k, q in mapping.items() if q]
 
 
@@ -4839,8 +5051,9 @@ def quest_board(db, user, now=None) -> dict:
     taken = pass_taken(db, user.id)
     table = pass_table()
     level = pass_level(xp)
-    bits_earned = int(db.execute(select(func.coalesce(func.sum(QuestClaim.bits), 0))
-                                 .where(QuestClaim.user_id == user.id)).scalar() or 0)
+    # Everything the palace ever paid this player, pass levels included, read off the ledger:
+    # one number, the same one the card and the stats page show.
+    bits_earned = int(ledger_split(db, user.id).get("quest", 0))
     owed = {key: int(qty or 0) for key, qty in
             db.execute(select(Award.key, func.sum(Award.qty))
                        .where(Award.user_id == user.id, Award.spin_id.is_(None))
@@ -9928,9 +10141,9 @@ __TOP__
     __PASSDOT__<img src="__ARTPASS__" alt="" loading=lazy>
     <div class=btxt><span class=blab>__PASSOPEN__ &middot; __PASSTOTAL__ at your tier</span>
       <h3>The golden pass</h3>
-      <p>Two hundred levels in two laps, claimed by hand, fed only by quest XP. A whole Booster
-      every fourth level, a pack every twenty-fifth, the whole shelf at the hundredth and a bigger
-      one at the two hundredth.</p>
+      <p>Two hundred levels in two laps, claimed by hand, fed only by quest XP. Every fourth
+      level hands something over &mdash; a whole Booster, or two fragments of the x20. A pack every
+      twenty-fifth, the whole shelf at the hundredth and a bigger one at the two hundredth.</p>
       <span class=bgo>Climb it &rarr;</span></div>
   </a>
   <a class="bigportal" href="/quests/counter" style="--pacc:#8fd3e8">
@@ -10634,8 +10847,9 @@ function countWord(n){ return ONES[n] || money(n); }
 function payLine(q){
   var parts = ['<b>' + money(q.bits) + ' BITS</b>', '<b>' + money(q.xp) + ' XP</b>'];
   (q.items || []).forEach(function(i){
-    parts.push('<span class=item>' + countWord(i.qty) + ' ' + i.emoji + ' ' +
-      esc(i.name) + (i.qty > 1 ? 's' : '') + '</span>');
+    parts.push('<span class="item ' + (i.kind === 'fragment' ? 'part' : 'whole') + '">' +
+      (i.phrase ? esc(i.phrase) : (countWord(i.qty) + ' ' + esc(i.name))) + ' ' + i.emoji +
+      '</span>');
   });
   return '<span class=paylab>Reward:</span>' +
     parts.join('<span class=sep>\u00b7</span>');
@@ -10981,7 +11195,8 @@ __TOP__
   <div class=lab>XP pass</div>
   <h1>The golden pass</h1>
   <p class="rhint centre">__LEVELS__ levels in two laps of a hundred, fed only by quest XP,
-  claimed by hand, and nothing expires. Every fourth level hands over a whole Booster, every
+  claimed by hand, and nothing expires. Every fourth level hands something over: a whole
+  Booster, or two fragments of the x20 on the levels where the big bottle comes in parts. Every
   twenty-fifth is a checkpoint pack, the hundredth is the whole shelf at once and the two
   hundredth is the shelf and a spare of each of the two best bottles. The second lap is the same
   curve at a steeper price: it pays about what the hundredth level paid, on every level, and ends
@@ -11083,7 +11298,8 @@ function tipHTML(r){
   items.forEach(function(i){
     if (String(i.key || '').indexOf('frag_') === 0) frags = true;
     h += '<div class=ti><span>' + i.emoji + ' ' + esc(i.name) + '</span>' +
-         '<span>&times;' + i.qty + '</span></div>';
+         '<span>' + (i.kind === 'fragment' ? i.qty + ' of 3 parts' : '&times;' + i.qty) +
+         '</span></div>';
   });
   if (!items.length) h += '<div class=ti><span>nothing but BITS</span><span></span></div>';
   if (r.claimed) h += '<div class="st no">already taken</div>';
@@ -11316,6 +11532,7 @@ body[data-w="4"]{--acc:#e6b768;--acc2:#8a5f22;--glow:rgba(230,183,104,.4);
   color:#c9a45c;margin-right:8px}
 .qd-pay b{font-variant-numeric:tabular-nums;color:#ffe6a6;font-weight:700}
 .qd-pay .item{color:#f6d98a}
+.qd-pay .item.part{color:#e8d7b0;border-bottom:1px dashed rgba(246,217,138,.45)}
 .qd-pay .sep{color:#8a6a1f;padding:0 7px}
 .qwiki{display:inline-block;margin-top:8px;color:var(--ink);opacity:.9;font-size:.84rem;
   text-decoration:none;border-bottom:1px dotted var(--ink)}
@@ -11947,21 +12164,22 @@ def quest_card(db, user) -> dict:
     xp = xp_total(db, user.id)
     level = pass_level(xp)
     taken = pass_taken(db, user.id)
-    bits_quests = int(db.execute(select(func.coalesce(func.sum(QuestClaim.bits), 0))
+    # A quest claim stores what it paid, so it is exact. A pass level does not, and working it
+    # back out at the tier held *today* inflates it the moment a player is promoted. So the
+    # palace total comes from the ledger and the pass is the remainder: claims + pass == total,
+    # always, and neither can be counted twice.
+    bits_claims = int(db.execute(select(func.coalesce(func.sum(QuestClaim.bits), 0))
                                  .where(QuestClaim.user_id == user.id)).scalar() or 0)
-    bits_pass = sum(pass_bits(lv, tier) for lv in taken)
-    frag = fragments_of(db, user.id)
-    fragments = []
-    for key in FRAGMENT_ORDER:
-        many = int(frag.get(key, 0))
-        if many:
-            fragments.append({"key": key, "name": item_name(key), "emoji": item_emoji(key),
-                              "qty": many, "parts": many % FRAGMENTS_PER_BOOSTER,
-                              "boosters": many // FRAGMENTS_PER_BOOSTER})
+    bits_palace = int(ledger_split(db, user.id).get("quest", 0))
+    bits_pass = max(0, bits_palace - bits_claims)
+    mine = fragments_of(db, user.id)
+    fragments = [item_row(key, int(mine.get(key, 0)))
+                 for key in FRAGMENT_ORDER if mine.get(key, 0)]
     held = {k: int(q or 0) for k, q in db.execute(
-        select(Award.key, func.sum(Award.qty)).where(Award.user_id == user.id)
+        select(Award.key, func.sum(Award.qty))
+        .where(Award.user_id == user.id, Award.spin_id.is_(None))
         .group_by(Award.key)).all()}
-    assets = [{"key": k, "name": item_name(k), "emoji": item_emoji(k), "qty": v}
+    assets = [item_row(k, v)
               for k, v in sorted(held.items(), key=lambda kv: (SHEET_ORDER(kv[0]), kv[0]))
               if v]
     table = pass_table()
@@ -11972,10 +12190,11 @@ def quest_card(db, user) -> dict:
             "xp": xp, "level": level, "claimed": len(claimed), "open": ready,
             "pass_done": len(taken), "pass_levels": PASS_LEVELS,
             "pass_total": PASS_TOTAL, "pass_total_tier": pass_total(tier),
-            "bits": bits_quests, "bits_quests": bits_quests, "bits_pass": bits_pass,
-            "bits_all": bits_quests + bits_pass,
+            "bits": bits_palace, "bits_palace": bits_palace,
+            "bits_claims": bits_claims, "bits_pass": bits_pass,
+            "bits_all": bits_palace,
             "fragments": fragments, "assets": assets,
-            "frag_qty": sum(f["qty"] for f in fragments),
+            "frag_qty": sum(f["parts"] for f in fragments),
             "next": {"level": nxt_level, "open": nxt_level <= level,
                      "xp": pass_need(nxt_level), "bits": pass_bits(nxt_level, tier),
                      "items": _item_list(nxt["items"]) if nxt else []},
@@ -12016,30 +12235,38 @@ def player_stats(db, user) -> dict:
 
     frags = fragments_of(db, uid)
     quests = quest_card(db, user)
-    # What each world has paid, kept apart. Overall adds the two together and shows nothing of
-    # its own: every BITS, every Booster, every fragment belongs to one world or the other.
-    led = {reason: int(total or 0) for reason, total in db.execute(
-        select(Ledger.reason, func.coalesce(func.sum(Ledger.delta), 0))
-        .where(Ledger.user_id == uid).group_by(Ledger.reason)).all()}
+    since = prizes_since(db)
+    # Two cuts of the same rows, so nothing can be counted twice: `lifetime` is every row the
+    # player ever earned (spent or not), `due` is the rows after the last Mark applied. BITS come
+    # from the ledger, items from the awards, and each world's `due` is a strict subset.
+    blocks = bits_blocks(db, uid, user.applied_through or 0)
     worlds = {}
     for name, palace in (("spins", False), ("quests", True)):
-        items = world_items(db, uid, quests=palace)
+        items_ever = world_items(db, uid, quests=palace)
+        items_due = world_items(db, uid, quests=palace, since=since)
         loose = world_fragments(db, uid, quests=palace)
         worlds[name] = {
-            "bits": (quests["bits_quests"] + quests["bits_pass"]) if palace
-                    else led.get("payout", 0) + led.get("jackpot", 0),
-            "items": items, "fragments": loose,
-            "item_qty": sum(i["qty"] for i in items),
-            "frag_qty": sum(f["qty"] for f in loose),
-            "boosters": sum(f["boosters"] for f in loose),
+            "lifetime": {"bits": blocks[name]["lifetime"], "items": items_ever,
+                         "item_qty": sum(i["qty"] for i in items_ever)},
+            "due": {"bits": blocks[name]["due"], "items": items_due,
+                    "item_qty": sum(i["qty"] for i in items_due)},
+            # fragments are a standing balance, not a hand-over: they are in neither cut
+            "fragments": loose,
+            "frag_qty": sum(f["parts"] for f in loose),
         }
-    since = prizes_since(db)
+
+    def count_since(model, stamp):
+        q = select(func.count(model.id)).where(model.user_id == uid)
+        if stamp is not None:
+            q = q.where(model.at > stamp)
+        return int(db.execute(q).scalar() or 0)
+
     owed = award_totals(db, user_id=uid, since=since).get(uid, {})
     ever = award_totals(db, user_id=uid).get(uid, {})
     row = bank_row(db, user.lichess_id) or {}
 
     def pack(mapping):
-        return [{"key": k, "name": item_name(k), "emoji": item_emoji(k), "qty": int(q)}
+        return [item_row(k, q)
                 for k, q in sorted(mapping.items(),
                                    key=lambda kv: PRIZE_KEYS.index(kv[0])
                                    if kv[0] in PRIZE_KEYS else 99) if q]
@@ -12056,9 +12283,12 @@ def player_stats(db, user) -> dict:
         "test_unlocked": bool(user.test_unlocked),
         "progress": progress,
         "counts": {str(k): v for k, v in counts.items()},
-        "fragments": [{"key": k, "name": "%s fragment" % item_name(FRAGMENTS[k]),
-                       "emoji": item_emoji(FRAGMENTS[k]), "count": int(frags.get(k, 0))}
+        "fragments": [item_row(k, int(frags.get(k, 0)))
                       for k in FRAGMENT_ORDER if frags.get(k, 0)],
+        "bits_block": blocks,
+        "due_since": since.isoformat() if since else "",
+        "counts_since": {"claims": count_since(QuestClaim, since),
+                         "levels": count_since(PassClaim, since)},
         "owed": pack(owed),
         "ever": pack(ever),
         "quests": quests,
@@ -12069,6 +12299,8 @@ def player_stats(db, user) -> dict:
         "spins": [{"when": x.created_at.isoformat(), "wager": x.wager, "cost": x.cost,
                    "wheel": int(x.wheel or 1), "label": x.label or "",
                    "emoji": emoji_of(x.label), "kind": x.kind or "",
+                   # what the slice handed over, as the one vocabulary names it
+                   "item": item_kind(SLICE_KEY.get(x.label) or "") if x.kind == "item" else "",
                    "payout": x.payout or 0, "prize_qty": x.prize_qty or 0,
                    "note": x.note or "", "free": x.cost == 0, "status": x.status}
                   for x in spins],
