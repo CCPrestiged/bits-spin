@@ -2774,6 +2774,20 @@ def admin_rows(db):
                            .group_by(Spin.user_id)).all())
     newest = last_spin_of(db)
     now = utcnow()
+    # the numbers the players list sorts on, batched: one query per figure, not one per player
+    led = {}
+    for uid, reason, total in db.execute(
+            select(Ledger.user_id, Ledger.reason, func.coalesce(func.sum(Ledger.delta), 0))
+            .group_by(Ledger.user_id, Ledger.reason)).all():
+        led.setdefault(uid, {})[reason] = int(total or 0)
+    done = dict(db.execute(select(QuestClaim.user_id, func.count(QuestClaim.id))
+                           .group_by(QuestClaim.user_id)).all())
+    claimed_at = dict(db.execute(select(QuestClaim.user_id, func.max(QuestClaim.at))
+                                 .group_by(QuestClaim.user_id)).all())
+    xp = dict(db.execute(select(XpEvent.user_id, func.coalesce(func.sum(XpEvent.amount), 0))
+                         .group_by(XpEvent.user_id)).all())
+    levels = dict(db.execute(select(PassClaim.user_id, func.count(PassClaim.id))
+                             .group_by(PassClaim.user_id)).all())
     out = []
     for u in db.query(User).order_by(User.id).all():
         delta = delta_for(db, u.id, u.applied_through or 0)
@@ -2796,7 +2810,20 @@ def admin_rows(db):
                     "last_emoji": emoji_of(spin.label) if spin else "",
                     "last_status": (spin.status or "") if spin else "",
                     "last_at": _aware(spin.created_at).isoformat() if spin and spin.created_at else "",
-                    "last_seen": seen_iso(u), "active": is_active(u, now)})
+                    "last_seen": seen_iso(u), "active": is_active(u, now),
+                    # career BITS, the two worlds added up, and what the palace has of it
+                    "earned": (int(led.get(u.id, {}).get("payout", 0))
+                               + int(led.get(u.id, {}).get("jackpot", 0))
+                               + int(led.get(u.id, {}).get("quest", 0))),
+                    "earned_spins": (int(led.get(u.id, {}).get("payout", 0))
+                                     + int(led.get(u.id, {}).get("jackpot", 0))),
+                    "earned_quests": int(led.get(u.id, {}).get("quest", 0)),
+                    "quests_done": int(done.get(u.id, 0)),
+                    "last_claim_at": (_aware(claimed_at[u.id]).isoformat()
+                                      if claimed_at.get(u.id) else ""),
+                    "xp": int(xp.get(u.id, 0)),
+                    "level": pass_level(int(xp.get(u.id, 0))),
+                    "levels_taken": int(levels.get(u.id, 0))})
     return out
 
 
@@ -2849,7 +2876,19 @@ VIEW_COOKIE = "bs_view"
 
 def view_as_player(request) -> bool:
     """The admin is walking round the site as an ordinary player."""
-    return (request.cookies.get(VIEW_COOKIE) or "") == "player"
+    return (request.cookies.get(VIEW_COOKIE) or "").split(":")[0] == "player"
+
+
+def view_tier(request) -> int:
+    """Which tier the admin is walking round as: 0 means "their own, as it really is"."""
+    raw = (request.cookies.get(VIEW_COOKIE) or "").split(":")
+    if len(raw) < 2:
+        return 0
+    try:
+        tier = int(raw[1])
+    except ValueError:
+        return 0
+    return tier if 1 <= tier <= len(QUEST_TIERS) else 0
 
 
 def real_admin(request, db):
@@ -2873,11 +2912,14 @@ def admin_guard(request, db):
 def view_banner(request) -> str:
     if not view_as_player(request):
         return ""
+    tier = view_tier(request)
+    who = ("as tier %d \u00b7 %s" % (tier, QUEST_TIERS[tier - 1]["name"]) if tier
+           else "as yourself")
     return ('<div class=viewbar><b>Player view</b><span>Everything here is what a player '
-            'sees.</span><form method=post action="/admin/view">'
+            'sees, %s.</span><form method=post action="/admin/view">'
             '<input type=hidden name=next value="%s">'
             '<button class=primary type=submit>Back to admin</button></form></div>'
-            % esc(request.url.path))
+            % (esc(who), esc(request.url.path)))
 
 
 def safe_next(raw, fallback="/") -> str:
@@ -2887,10 +2929,6 @@ def safe_next(raw, fallback="/") -> str:
         return fallback
     return raw
 
-
-PLAYER_COLS = [("Player", "text"), ("Rank", "num"), ("Bank", "num"), ("Delta", "num"),
-               ("Available", "num"), ("Spins", "num"), ("Last Spin", "time"),
-               ("Account", "num")]
 
 PRIZE_COLS = [("Player", "text"), ("Prize", "text"), ("Owed", "num")]
 
@@ -2945,129 +2983,400 @@ function makeSortable(tbl, storageKey) {
 """
 
 
-def admin_page(rows, prizes, meta):
-    def row_html(r):
-        last = ""
-        if r.get("last_at"):
-            what = (r["last_emoji"] + " " + r["last_label"]).strip() or r["last_status"]
-            last = ('<span class=lastspin>%s%s<span class=ago title="%s">%s</span></span>'
-                    % (wheel_badge(r["last_wheel"]), esc(what), esc(nicetime(r["last_at"])),
-                       esc(ago(r["last_at"]))))
-        else:
-            last = '<span class=hint>never</span>'
-        seat = "".join(
-            '<span class="wtab%s" title="Wheel %s">%s</span>'
-            % ("" if w in r["wheels"] else " off", WHEELS[w]["numeral"], WHEELS[w]["numeral"])
-            for w in (1, 2, 3)) if r["wheels"] else ""
-        return (
-            "<tr class=prow data-uid=\"%d\" title=\"Click for this player's spins and assets\">"
-            "<td data-v=\"%s\"><span class=who><span class=\"dot%s\" title=\"%s\"></span>@%s"
-            "</span>%s%s</td>"
-            "<td data-v=\"%d\" title=\"%s\">%s</td>"
-            "<td class=mono data-v=\"%d\">%s</td>"
-            "<td class=mono data-v=\"%d\">%s</td>"
-            "<td class=mono data-v=\"%d\">%s</td>"
-            "<td class=mono data-v=\"%d\">%s</td>"
-            "<td data-v=\"%s\">%s</td>"
-            "<td data-v=\"%d\">%s</td></tr>"
-            % (r["id"],
-               esc(str(r["display"]).lower()),
-               " live" if r.get("active") else "",
-               "on the page now" if r.get("active") else "not on the page",
-               esc(r["display"]),
-               (' <span class="pill no">\U0001F621 %d</span>' % r["forfeits"]) if r["forfeits"] else "",
-               seat,
-               r["rank_ord"], esc((r["rank"] or "") + (" \u00b7 " + r["title"] if r["title"] else "")),
-               esc(r["rank"] or "-"),
-               r["bank"], f"{r['bank']:,}",
-               r["delta"], f"{r['delta']:+,}",
-               r["available"], f"{r['available']:,}",
-               r["spins"], r["spins"],
-               esc(r.get("last_at") or ""), last,
-               1 if r["in_bank"] else 0,
-               '<span class="pill ok">in bank</span>' if r["in_bank"] else
-               '<span class="pill no">not in bank</span>'))
+# The admin's front door. Four cards, nothing else: what is owed at the next update (with the
+# jackpot and the unlock inside it), the players, the prize obligations, and quests. Everything
+# that used to be piled on one page is now opened by pressing the card, so the page itself stays
+# a menu and the admin cannot press the wrong button while reading.
+ADMIN_CSS = """
+.admh{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin:22px 0 4px}
+.admh h1{font-family:Georgia,serif;font-weight:400;font-size:clamp(1.5rem,3vw,2rem);margin:0}
+.admh .hint{margin:0}
+.admgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;
+  margin:18px 0 8px}
+.adcard{display:flex;flex-direction:column;gap:6px;text-align:left;width:100%;
+  background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px 20px;
+  color:inherit;font:inherit;cursor:pointer;transition:transform .12s ease,border-color .12s ease;
+  border-left:3px solid var(--acc)}
+.adcard:hover{transform:translateY(-2px);border-color:var(--acc)}
+.adcard .alab{font-size:.66rem;letter-spacing:.16em;text-transform:uppercase;color:var(--muted)}
+.adcard b{font-family:Georgia,serif;font-weight:400;font-size:1.18rem;line-height:1.3}
+.adcard .asmall{color:var(--muted);font-size:.86rem;line-height:1.5}
+.adcard .ago{margin-top:auto;padding-top:8px;font-size:.78rem;letter-spacing:.1em;
+  text-transform:uppercase;color:var(--acc)}
+.adcard.update{border-left-color:#e8c15a}
+.adcard.players{border-left-color:#7fb7d6}
+.adcard.prizes{border-left-color:#c9a2f5}
+.adcard.quests{border-left-color:#5ec98a}
+.adcard.update .ago{color:#e8c15a}
+.adcard.players .ago{color:#7fb7d6}
+.adcard.prizes .ago{color:#c9a2f5}
+.adcard.quests .ago{color:#5ec98a}
+.admask{position:fixed;inset:0;z-index:70;display:none;padding:26px 14px;overflow:auto;
+  background:rgba(6,8,13,.86);backdrop-filter:blur(4px)}
+.admask.on{display:block}
+.adbox{max-width:980px;margin:0 auto;background:var(--panel);border:1px solid var(--line);
+  border-radius:18px;padding:20px 22px}
+.adhead{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+.adhead .lab{margin:0}
+.adhead .adx{margin-left:auto;background:none;border:1px solid var(--line);color:var(--muted);
+  border-radius:9px;padding:5px 12px;font:inherit;cursor:pointer}
+.adhead .adx:hover{color:var(--ink)}
+.adbody{max-height:78vh;overflow:auto;padding-right:4px}
+.adbody hr{border:0;border-top:1px solid var(--line);margin:18px 0}
+.adseg{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.adseg a,.adseg span{padding:7px 16px;font:inherit;font-size:.8rem;letter-spacing:.1em;
+  text-transform:uppercase;color:var(--muted);text-decoration:none}
+.adseg a+a,.adseg span+a{border-left:1px solid var(--line)}
+.adseg a.on{background:rgba(255,255,255,.06);color:var(--ink)}
+.adseg a.on.due{color:#f0cf7a;background:rgba(232,193,90,.12)}
+.adbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:14px 0 0}
+.adbar form{display:inline}
+.viewform{display:inline-flex;gap:6px;align-items:center}
+.viewform select{font:inherit;font-size:.82rem;background:#0e131c;color:var(--ink);
+  border:1px solid var(--line);border-radius:9px;padding:5px 7px}
+"""
 
-    body = "".join(row_html(r) for r in rows)
-    prize_body = "".join(
+ADMIN_HUB = """<style>__ACSS__</style>
+__TOP__
+<div class=admh><h1>Admin</h1>
+  <span class=hint>__LEAD__</span></div>
+
+<div class=admgrid>
+  <button class="adcard update" type=button data-open=update>
+    <span class=alab>Since your last update</span>
+    <b>__UPD_BIG__</b>
+    <span class=asmall>Every delta to type into the sheet and every prize to hand over, with the
+    jackpot pot and the wheel unlock inside.</span>
+    <span class=ago>Open &rarr;</span>
+  </button>
+  <a class="adcard players" href="/admin/players">
+    <span class=alab>All players</span>
+    <b>__PLAY_BIG__</b>
+    <span class=asmall>One plain list. Career or due, spins or quests, every column sortable, and
+    a click on a player opens their card.</span>
+    <span class=ago>Open &rarr;</span>
+  </a>
+  <button class="adcard prizes" type=button data-open=prizes>
+    <span class=alab>Prize obligations</span>
+    <b>__PRIZE_BIG__</b>
+    <span class=asmall>What is still owed, by player and by item, added up across both
+    worlds.</span>
+    <span class=ago>Open &rarr;</span>
+  </button>
+  <button class="adcard quests" type=button data-open=quests>
+    <span class=alab>Quests</span>
+    <b>__QUEST_BIG__</b>
+    <span class=asmall>Second accounts waiting on an answer, and the ten claims that came in
+    last.</span>
+    <span class=ago>Open &rarr;</span>
+  </button>
+</div>
+
+<div class=admask id=ad-update><div class=adbox>
+  <div class=adhead><span class=lab>Since your last update</span>
+    <button class=adx type=button data-close>&times;</button></div>
+  <div class=adbody>
+    <p class=hint>Everything you have to do is in one file: <b>Deltas + prizes</b>. Type each
+    delta into column H of the sheet (that moves J, and J &minus; P &times; 1e6 is the spending
+    figure), hand out the prizes in the three logo columns and the eight asset columns after
+    them, then <b>Sync bank</b> and <b>Mark applied</b>. Nothing is written for you.</p>
+    <p class=hint><b>Mark applied</b> sets both lists back to zero: the deltas and the prize
+    obligations. It never touches progress &mdash; not a battle, not a claim, not a point of XP,
+    not a pass level, not a fragment, not a spin record.</p>
+    <div class=adbar>
+      <form method=post action="/admin/sync"><button class=primary>Sync bank</button></form>
+      <form method=post action="/admin/apply"
+        onsubmit="return confirm('Deltas typed into the sheet and prizes handed out? This clears the deltas and the prize obligations and nothing else: no battle, no claim, no XP, no pass level, no fragment, no spin record.')">
+        <button>Mark applied</button></form>
+      <a class=btn href="/admin/deltas.csv">Deltas + prizes</a>
+      <a class=btn href="/admin/spins.csv">Every spin</a>
+      <a class=btn href="/admin/prizes.csv">Prizes only</a>
+    </div>
+    <form method=post action="/admin/upload" enctype=multipart/form-data style="margin-top:16px">
+      <div class=lab>Or upload the workbook</div>
+      <input type=file name=file accept=.xlsx style="margin:8px 0"><button>Upload and sync</button>
+    </form>
+    <hr>
+    <div class=lab>Jackpot and unlocking</div>
+    <p class=hint style="margin:6px 0 10px">Wheel III pot: <b>__POT__ BITS</b>. Every paid Wheel
+    III spin adds 30,000 to it, whatever the wager was, and the winner takes all of it. Resetting
+    it hands nothing to anybody. Unlocking every wheel is for your own account, so you can try
+    Wheel II and III without grinding the spins first. It does not open their wagers: those still
+    wait for the spins and the rank.</p>
+    <div class=adbar>
+      <form method=post action="/admin/jackpot"
+        onsubmit="return confirm('Set the Wheel III pot back to zero?')">
+        <button>Reset jackpot</button></form>
+      __UNLOCK__
+    </div>
+  </div>
+</div></div>
+
+<div class=admask id=ad-prizes><div class=adbox>
+  <div class=adhead><span class=lab>Prize obligations</span>
+    <button class=adx type=button data-close>&times;</button></div>
+  <div class=adbody>
+    <p class=hint>__CLEARED__</p>
+    <table id=prizeTbl><thead><tr>__PRIZE_HEAD__</tr></thead><tbody>__PRIZE_BODY__</tbody></table>
+  </div>
+</div></div>
+
+<div class=admask id=ad-quests><div class=adbox>
+  <div class=adhead><span class=lab>Quests</span>
+    <button class=adx type=button data-close>&times;</button></div>
+  <div class=adbody>__QUESTS__</div>
+</div></div>
+
+<script>
+(function(){
+  var masks = [].slice.call(document.querySelectorAll('.admask'));
+  function close(){ masks.forEach(function(m){ m.classList.remove('on'); }); }
+  function open(name){ close(); var m = document.getElementById('ad-' + name); if (m) m.classList.add('on'); }
+  document.querySelectorAll('[data-open]').forEach(function(b){
+    b.addEventListener('click', function(e){ e.preventDefault(); open(b.getAttribute('data-open')); });
+  });
+  document.querySelectorAll('[data-close]').forEach(function(b){
+    b.addEventListener('click', close);
+  });
+  masks.forEach(function(m){
+    m.addEventListener('click', function(e){ if (e.target === m) close(); });
+  });
+  document.addEventListener('keydown', function(e){ if (e.key === 'Escape') close(); });
+})();
+</script>
+"""
+
+# ------------------------------------------------------------------ all players, one list
+PLAYER_VIEW_COLS = {
+    ("spins", "career"): [("Player", "player", "text"), ("Rank", "rank", "num"),
+                          ("Earned", "earned", "num"), ("Bank", "bank", "num"),
+                          ("Spins", "spins", "num"), ("Last Spin", "last", "time"),
+                          ("Account", "in_bank", "num")],
+    ("spins", "due"): [("Player", "player", "text"), ("Rank", "rank", "num"),
+                       ("Delta", "delta", "num"), ("Available", "available", "num"),
+                       ("Spins", "spins", "num"), ("Last Spin", "last", "time"),
+                       ("Account", "in_bank", "num")],
+    ("quests", "career"): [("Player", "player", "text"), ("Rank", "rank", "num"),
+                           ("Earned", "earned", "num"), ("Bank", "bank", "num"),
+                           ("Quests", "quests_done", "num"), ("Last Claim", "last_claim", "time"),
+                           ("XP", "xp", "num"), ("Pass", "level", "num"),
+                           ("Account", "in_bank", "num")],
+    ("quests", "due"): [("Player", "player", "text"), ("Rank", "rank", "num"),
+                        ("Delta", "delta", "num"),
+                        ("Quests", "quests_done", "num"), ("Last Claim", "last_claim", "time"),
+                        ("XP", "xp", "num"), ("Pass", "level", "num"),
+                        ("Account", "in_bank", "num")],
+}
+
+ADMIN_PLAYERS = """<style>__ACSS__</style>
+__TOP__
+<div class=admh><h1>All players</h1>
+  <span class=hint>__COUNT__ &middot; __MODE_NOTE__</span></div>
+<div class=adbar style="margin:10px 0 6px">
+  <div class=adseg>__CUT_SWITCH__</div>
+  <div class=adseg>__VIEW_SWITCH__</div>
+</div>
+<p class=hint style="margin:0 0 10px">__BIG_NOTE__</p>
+<table id=playersTbl><thead><tr>__HEAD__</tr></thead><tbody>__BODY__</tbody></table>
+<footer>Click a player for their card. The dot is green while they have a page open.</footer>
+"""
+
+
+def _player_cell(key, r, cut):
+    if key == "player":
+        return ('<td data-v="%s"><span class=who><span class="dot%s" title="%s"></span>@%s</span>'
+                '%s</td>'
+                % (esc(str(r["display"]).lower()), " live" if r.get("active") else "",
+                   "on the page now" if r.get("active") else "not on the page",
+                   esc(r["display"]),
+                   (' <span class="pill no">\U0001F621 %d</span>' % r["forfeits"])
+                   if r["forfeits"] else ""))
+    if key == "rank":
+        title = (r["rank"] or "") + (" \u00b7 " + r["title"] if r["title"] else "")
+        return ('<td data-v="%d" title="%s">%s</td>'
+                % (r["rank_ord"], esc(title), esc(r["rank"] or "-")))
+    if key == "last":
+        if not r.get("last_at"):
+            return '<td data-v=""><span class=hint>never</span></td>'
+        what = (r["last_emoji"] + " " + r["last_label"]).strip() or r["last_status"]
+        return ('<td data-v="%s"><span class=lastspin>%s%s<span class=ago title="%s">%s</span>'
+                '</span></td>'
+                % (esc(r["last_at"]), wheel_badge(r["last_wheel"]), esc(what),
+                   esc(nicetime(r["last_at"])), esc(ago(r["last_at"]))))
+    if key == "last_claim":
+        if not r.get("last_claim_at"):
+            return '<td data-v=""><span class=hint>never</span></td>'
+        return ('<td data-v="%s"><span class=ago title="%s">%s</span></td>'
+                % (esc(r["last_claim_at"]), esc(nicetime(r["last_claim_at"])),
+                   esc(ago(r["last_claim_at"]))))
+    if key == "in_bank":
+        return ('<td data-v="%d">%s</td>'
+                % (1 if r["in_bank"] else 0,
+                   '<span class="pill ok">in bank</span>' if r["in_bank"]
+                   else '<span class="pill no">not in bank</span>'))
+    if key == "delta":
+        return '<td class=mono data-v="%d">%s</td>' % (r["delta"], "%+d" % r["delta"])
+    if key == "title":
+        return '<td data-v="%s">%s</td>' % (esc(r["title"]), esc(r["title"]))
+    value = int(r.get(key) or 0)
+    return '<td class=mono data-v="%d">%s</td>' % (value, "{:,}".format(value))
+
+
+def _many(n, one, many=None) -> str:
+    """1 player, 2 players. Written once so no card says "1 players"."""
+    return "%d %s" % (n, one if int(n) == 1 else (many or one + "s"))
+
+
+def admin_pills(db) -> str:
+    """The two facts the admin needs at a glance, in the corner of every admin page."""
+    when = nicetime(meta_get(db, "bank_synced_at", ""))
+    return ('<span class=pill>%s in the bank</span><span class=pill>%s</span>'
+            % (esc(_many(len(bank_rows_list(db)), "player")),
+               "read " + esc(when) if when else "the bank has never been read"))
+
+
+def admin_meta(db, rows, who) -> dict:
+    """Everything the hub says out loud, in one place, so the cards cannot disagree."""
+    cleared = nicetime(meta_get(db, "prizes_applied_at", ""))
+    pending = int(db.execute(select(func.count(AltRequest.id))
+                             .where(AltRequest.state == "pending")).scalar() or 0)
+    claims = int(db.execute(select(func.count(QuestClaim.id))).scalar() or 0)
+    active = sum(1 for r in rows if r.get("active"))
+    lead = "Four doors: what is due at the next update, the players, the prizes, and quests."
+    lead += (" The last update was %s." % cleared if cleared
+             else " Nothing has been marked applied yet.")
+    return {"pills": admin_pills(db),
+            "lead": lead,
+            "active_note": ("%d on the page now" % active) if active else "nobody on the page",
+            "alts_pending": pending,
+            "claims_total": claims,
+            "jackpot": jackpot_value(db),
+            "me_unlocked": bool(who and who.test_unlocked),
+            "cleared_note": ("Cleared " + cleared + "." if cleared
+                             else "Nothing cleared yet, so this is everything ever won."),
+            "quests": quest_admin_card(db)}
+
+
+def admin_players_page(rows, cut, view, meta) -> str:
+    """One plain list of everybody, with the columns the admin asked for and nothing else."""
+    cut = "due" if cut == "due" else "career"
+    view = "quests" if view == "quests" else "spins"
+    cols = PLAYER_VIEW_COLS[(view, cut)]
+    default_key = "last" if view == "spins" else "last_claim"
+    rows = sorted(rows, key=lambda r: (r.get(default_key) or ""), reverse=True)
+    head = "".join(
+        '<th class="sortable%s" data-col="%d" data-type="%s">%s<span class=arrow>%s</span></th>'
+        % (" on" if key == default_key else "", i, kind, esc(label),
+           "\u25BC" if key == default_key else "\u21C5")
+        for i, (label, key, kind) in enumerate(cols))
+    body = "".join(
+        '<tr class=prow data-uid="%d" title="Click for this player\'s card">%s</tr>'
+        % (r["id"], "".join(_player_cell(key, r, cut) for _, key, _k in cols))
+        for r in rows)
+    if not body:
+        body = ('<tr data-fixed=1><td colspan="%d" class=hint style="padding:14px 6px">'
+                'Nobody has signed in yet.</td></tr>' % len(cols))
+
+    def switch(values, now, param):
+        """Two links per switch: the one you are on is lit, the other one is the way out."""
+        out = []
+        for value, label in values:
+            c = value if param == "cut" else cut
+            v = value if param == "view" else view
+            cls = []
+            if value == now:
+                cls.append("on")
+                if value == "due":
+                    cls.append("due")
+            out.append('<a class="%s" href="/admin/players?cut=%s&amp;view=%s">%s</a>'
+                       % (" ".join(cls), c, v, label))
+        return "".join(out)
+
+    cut_switch = switch([("career", "Career"), ("due", "Due")], cut, "cut")
+    view_switch = switch([("spins", "Spins"), ("quests", "Quests")], view, "view")
+    mode_note = ("career: every BITS ever earned" if cut == "career"
+                 else "due: only what has not reached the bank")
+    big_note = ("Earned is the career figure, from the ledger, both worlds added up; Bank is what "
+                "is in the sheet. Due shows the delta and what would be available after it."
+                if cut == "career" else
+                "Delta is what the next update adds, and Available is the bank plus that delta. "
+                "Nothing here is counted twice: due is a cut of the career, not a second helping.")
+    body_html = (ADMIN_PLAYERS
+                 .replace("__ACSS__", ADMIN_CSS)
+                 .replace("__TOP__", ADMIN_TOP("All players", extra=meta.get("pills", "")))
+                 .replace("__COUNT__", _many(len(rows), "player"))
+                 .replace("__MODE_NOTE__", mode_note)
+                 .replace("__CUT_SWITCH__", cut_switch)
+                 .replace("__VIEW_SWITCH__", view_switch)
+                 .replace("__BIG_NOTE__", big_note)
+                 .replace("__HEAD__", head)
+                 .replace("__BODY__", body))
+    return page(body_html + "<script>" + SORT_JS + "</script>" + STATS_MODAL + ADMIN_PLAYER_JS,
+                title="Real Humans · All players", wheel=0)
+
+
+def ADMIN_TOP(mark, extra="") -> str:
+    """The admin's own header: everywhere else, the stats card, and the walk-round with a tier."""
+    tiers = "".join('<option value="%d">Tier %d &middot; %s</option>'
+                    % (t, t, esc(QUEST_TIERS[t - 1]["name"])) for t in range(1, 8))
+    back = '<a class=btn href="/admin">Back to admin</a>' if mark != "admin" else ""
+    return ('<header class=top><div class="brand">Real Humans \u00b7 <b>%s</b></div>'
+            '<div class=spacer></div>%s'
+            '<button class="btn" id=mystats type=button>My stats</button>'
+            % (esc(mark), extra)
+            + back
+            + '<a class=btn href="/">Realm</a><a class=btn href="/quests">Palace</a>'
+            '<form class=viewform method=post action="/admin/view">'
+            '<select name=tier title="Which tier to walk round as">'
+            '<option value="">as myself</option>' + tiers + '</select>'
+            '<input type=hidden name=next value="/">'
+            '<button class="btn" type=submit>View as player</button></form></header>')
+
+
+def admin_hub(rows, prizes, meta) -> str:
+    """The front door: four cards, each opening what used to be a wall of tables."""
+    withdelta = [r for r in rows if r["delta"]]
+    total_delta = sum(r["delta"] for r in rows)
+    prize_lines = len(prizes)
+    prize_qty = sum(int(p["qty"] or 0) for p in prizes)
+    alts = meta.get("alts_pending", 0)
+    claims = meta.get("claims_total", 0)
+    prizes_html = "".join(
         "<tr><td data-v=\"%s\">@%s</td><td data-v=\"%s\">%s %s</td>"
         "<td class=mono data-v=\"%d\">%s</td></tr>"
         % (esc(str(p["display"]).lower()), esc(p["display"]),
-           esc(p["name"].lower()), p["emoji"], esc(p["name"]), p["qty"], f"{p['qty']:,}")
-        for p in prizes)
-    if not prize_body:
-        prize_body = ('<tr data-fixed=1><td colspan=3 class=hint style="padding:14px 6px">'
-                      'Nothing owed right now.</td></tr>')
-    player_head = "".join(
-        '<th class=sortable data-col="%d" data-type="%s"><button type=button>%s'
-        '<span class=arrow>\u21C5</span></button></th>' % (i, kind, esc(label))
-        for i, (label, kind) in enumerate(PLAYER_COLS))
-    prize_head = "".join(
-        '<th class=sortable data-col="%d" data-type="%s"><button type=button>%s'
-        '<span class=arrow>\u21C5</span></button></th>' % (i, kind, esc(label))
-        for i, (label, kind) in enumerate(PRIZE_COLS))
-    cleared = nicetime(meta.get("prizes_since") or "")
-    cleared_note = ("Cleared " + cleared + "." if cleared else
-                    "Nothing cleared yet, so this is everything ever won.")
-    unlock_btn = ("Every wheel is open for you." if meta.get("me_unlocked")
-                  else '<form method=post action="/admin/unlock" style="display:inline">'
-                       '<button>Unlock all wheels for me</button></form>')
-    return page("""
-<header class=top><div class=brand>Real Humans \u00b7 <b>admin</b></div>
-<div class=spacer></div><span class=pill>%s players in the bank</span>
-<span class=pill>read %s</span><button class="btn" id=mystats type=button>My stats</button>
-<a class=btn href="/">Realm</a><a class=btn href="/quests">Palace</a>
-<form method=post action="/admin/view" style="display:inline">
-  <input type=hidden name=next value="/">
-  <button class="btn" type=submit>View as player</button></form></header>
-<div class=card style="margin-bottom:18px">
-  <div class=lab>Since your last update</div>
-  <p class=hint>Everything you have to do is in one file: <b>Deltas + prizes</b>. Type each
-  delta into column H of the sheet (that moves J, and J - P x 1e6 is the spending figure),
-  hand out the prizes in the three logo columns and the eight asset columns after them, then
-  <b>Sync bank</b> and <b>Mark applied</b>. Nothing is written for you. Mark applied sets both
-  lists back to zero, the Deltas file and the prize obligations below. It clears nothing
-  else: not a fragment, not a spin record, not a progress bar. Someone marked <i>not in
-  bank</i> has no BITS, so they cannot spin yet.</p>
-  <form method=post action="/admin/sync" style="display:inline"><button class=primary>Sync bank</button></form>
-  <form method=post action="/admin/apply" style="display:inline"
-    onsubmit="return confirm('Deltas typed into the sheet and prizes handed out? This clears both lists, the deltas and the prizes. Fragments and the progress bars are left alone.')">
-    <button>Mark applied</button></form>
-  <a class=btn href="/admin/deltas.csv">Deltas + prizes</a>
-  <a class=btn href="/admin/spins.csv">Every spin</a>
-  <a class=btn href="/admin/prizes.csv">Prizes only</a>
-  <form method=post action="/admin/upload" enctype=multipart/form-data style="margin-top:14px">
-    <div class=lab>Or upload the workbook</div>
-    <input type=file name=file accept=.xlsx style="margin:8px 0"><button>Upload and sync</button></form>
-  <hr style="border:0;border-top:1px solid var(--line);margin:16px 0">
-  <div class=lab>Jackpot and unlocking</div>
-  <p class=hint style="margin:6px 0 10px">Wheel III pot: <b>%s BITS</b>. Every paid Wheel III
-  spin adds 30,000 to it, whatever the wager was, and the winner takes all of it. Resetting it
-  hands nothing to anybody. Unlocking every wheel is for your own account, so you can try
-  Wheel II and III without grinding the spins first. It does not open their wagers: those still
-  wait for the spins and the rank.</p>
-  <form method=post action="/admin/jackpot" style="display:inline"
-    onsubmit="return confirm('Set the Wheel III pot back to zero?')"><button>Reset jackpot</button></form>
-  %s
-</div>
-%s
-<div class="card" style="margin-bottom:18px"><div class=lab>Prize obligations</div>
-  <p class=hint>The three logo prizes and every booster and token won on any wheel, owed since
-  the last <b>Mark applied</b>. Fragments are not here on purpose: they are the player's for
-  good, and you can see them by clicking the player below. <i>%s</i></p>
-  <table id=prizeTbl><thead><tr>%s</tr></thead><tbody>%s</tbody></table></div>
-<div class=card><div class=lab>Players</div>
-  <p class=hint>Click a heading to sort: the first click puts the biggest number on top, the
-  second turns it round. Rank sorts by where the rank sits on the ladder, not by the alphabet.
-  A green dot means that player has the page open right now; grey means they do not.
-  <span id=liveNote class=hint></span></p>
-  <table id=playersTbl><thead><tr>%s</tr></thead><tbody>%s</tbody></table></div>
-<footer>Admin is the Lichess account @CC_Prestiged.</footer>
-<script>%s</script>
-""" % (meta["bank_players"], esc(meta["bank_synced_at"] or "never"), f"{meta['jackpot']:,}",
-       unlock_btn, meta["quests"], cleared_note, prize_head, prize_body, player_head, body,
-       SORT_JS)
-             + STATS_MODAL + ADMIN_PLAYER_JS, wheel=0)   # the admin keeps the old gold accent
+           esc(p["name"].lower()), p["emoji"], esc(p["name"]), p["qty"],
+           "{:,}".format(p["qty"]))
+        for p in prizes) or ('<tr data-fixed=1><td colspan=3 class=hint style="padding:14px 6px">'
+                            'Nothing owed right now.</td></tr>')
+    prize_head = "".join('<th class=sortable data-col="%d" data-type="%s">%s'
+                         '<span class=arrow></span></th>' % (i, kind, label)
+                         for i, (label, kind) in enumerate(PRIZE_COLS))
+    unlock = ("<span class=hint>Every wheel is open for you.</span>"
+              if meta.get("me_unlocked") else
+              '<form method=post action="/admin/unlock" style="display:inline">'
+              '<button>Unlock all wheels for me</button></form>')
+    body = (ADMIN_HUB
+            .replace("__ACSS__", ADMIN_CSS)
+            .replace("__TOP__", ADMIN_TOP("admin", extra=meta.get("pills", "")))
+            .replace("__LEAD__", esc(meta.get("lead", "")))
+            .replace("__UPD_BIG__", "%s &middot; %s BITS &middot; %s"
+                     % (_many(len(withdelta), "player"), "{:,}".format(total_delta),
+                        _many(prize_lines, "prize")))
+            .replace("__PLAY_BIG__", "%s &middot; %s"
+                     % (_many(len(rows), "player"), esc(meta.get("active_note", ""))))
+            .replace("__PRIZE_BIG__", "%s &middot; %s"
+                     % (_many(prize_lines, "line"), _many(prize_qty, "item")))
+            .replace("__QUEST_BIG__", "%s waiting &middot; %s"
+                     % (_many(alts, "second account"), _many(claims, "claim")))
+            .replace("__POT__", "{:,}".format(meta.get("jackpot", 0)))
+            .replace("__UNLOCK__", unlock)
+            .replace("__CLEARED__", esc(meta.get("cleared_note", "")))
+            .replace("__PRIZE_HEAD__", prize_head)
+            .replace("__PRIZE_BODY__", prizes_html)
+            .replace("__QUESTS__", meta.get("quests", "")))
+    return page(body + "<script>" + SORT_JS + "</script>" + STATS_MODAL + ADMIN_PLAYER_JS,
+                title="Real Humans \u00b7 Admin", wheel=0)
 
 # The stats card. One modal, built by one endpoint, shown on both pages: the admin opens it
 # from a row of the players table, the player opens it from their own header. Anything the
@@ -3128,8 +3437,17 @@ color:var(--muted);line-height:1.5}
 .mchip.due{color:#f0cf7a;border-color:rgba(232,193,90,.5)}
 .pm-two{display:grid;grid-template-columns:1fr 1fr;gap:18px}
 @media(max-width:760px){.pm-two{grid-template-columns:1fr}}
-.frag{display:grid;grid-template-columns:24px minmax(0,1fr) auto auto;gap:8px;align-items:center;
-  padding:6px 0;border-bottom:1px solid rgba(255,255,255,.05);font-size:.88rem}
+/* one asset, one line: the emoji sits in its own fixed box, the name takes what is left and
+   never wraps into a column of single words, the quantity stays put on the right */
+.frag{display:flex;align-items:center;gap:8px;padding:6px 0;font-size:.88rem;
+  border-bottom:1px solid rgba(255,255,255,.05)}
+.frag:last-child{border-bottom:0}
+.frag .fname{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;line-height:1.45}
+.frag .fqty{flex:none;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--ink)}
+.frag .fextra{flex:none;white-space:nowrap;color:var(--muted);font-size:.74rem;
+  letter-spacing:.08em;text-transform:uppercase}
+.frag .fpips{flex:none}
 .pips{display:inline-flex;gap:4px;margin-left:8px;vertical-align:middle}
 .pips i{width:9px;height:9px;border-radius:50%;background:rgba(255,255,255,.14);
   display:inline-block}
@@ -3289,8 +3607,11 @@ color:var(--muted);line-height:1.5}
   function list(box, pairs, empty){
     if (!pairs.length) { box.innerHTML = '<div class=hint>' + empty + '</div>'; return; }
     box.innerHTML = pairs.map(function(p){
-      return '<div class=frag><span>' + p[0] + '</span><b>' + esc(p[1]) + '</b>' +
-        '<span class=mono>' + p[2] + '</span><span>' + (p[3] || '') + '</span></div>';
+      return '<div class=frag>' +
+        '<span class=fname>' + p[0] + '</span>' +
+        '<span class=fqty>' + esc(p[1]) + '</span>' +
+        '<span class=fextra>' + (p[2] || '') + '</span>' +
+        '<span class=fpips>' + (p[3] || '') + '</span></div>';
     }).join('');
   }
   function boxes(box, pairs){
@@ -3433,13 +3754,16 @@ color:var(--muted);line-height:1.5}
          career ? 'The wheels have handed over no Boosters yet.'
                 : 'Nothing owed from the wheels right now.');
     document.getElementById('pmBody').innerHTML = (d.spins || []).map(function(x){
+      /* the same reading as the wheel page, which never got this wrong: a settled spin
+         has landed, a forfeited one was left, anything else is still turning */
       var what;
-      if (x.status === 'pending' || x.status === 'won') {
-        what = esc(x.label) + (x.prize_qty > 1 ? ' \\u00d7 ' + money(x.prize_qty) : '');
+      if (x.status === 'settled') {
+        what = (x.emoji ? x.emoji + ' ' : '') + esc(x.label) +
+          (x.kind === 'item' ? ' \\u00d7 ' + money(x.prize_qty) : '');
       } else if (x.status === 'forfeited') {
-        what = '\\U0001F621 left';
+        what = '\\U0001F621 left before it stopped';
       } else {
-        what = 'still turning';
+        what = 'still turning\\u2026';
       }
       var paid = x.status === 'settled'
         ? (x.item === 'fragment'
@@ -4942,7 +5266,14 @@ class AltRequest(Base):
 
 # --------------------------------------------------------------------------------- reading
 def quest_tier_of(db, user) -> int:
-    """The tier from the bank's hierarchical title, not from anything the site stores."""
+    """The tier from the bank's hierarchical title, not from anything the site stores.
+
+    In player view the admin can pick a tier to walk round as, and that wins: the whole palace
+    then behaves as it would for somebody at that tier, without touching a single row.
+    """
+    fake = int(getattr(user, "view_tier", 0) or 0)
+    if fake:
+        return max(1, min(len(QUEST_TIERS), fake))
     row = bank_row(db, user.lichess_id) or {}
     return quest_tier(title_index(row.get("title", "")))
 
@@ -5613,53 +5944,25 @@ def quest_submit(db, user, ids, room=None, key=None) -> dict:
 
 
 def quest_admin_card(db) -> str:
-    """The admin's window on quests: import a battle, see what came in, who is climbing."""
-    try:
-        report = json.loads(meta_get(db, "quest_report", "") or "{}")
-    except ValueError:
-        report = {}
-    battles = db.execute(select(QuestBattle).order_by(QuestBattle.at.desc())
-                         .limit(10)).scalars().all()
+    """The Quests card: who asked for a second account, and the ten claims that came in last.
+
+    The battle-id box is gone on purpose. Battles arrive from the counting room, which walks the
+    player's own Lichess record, so there is nothing left for the admin to type.
+    """
     names = {u.id: (u.display or u.lichess_id) for u in db.query(User).all()}
-    xp_rows = db.execute(select(XpEvent.user_id, func.sum(XpEvent.amount))
-                         .group_by(XpEvent.user_id)
-                         .order_by(func.sum(XpEvent.amount).desc()).limit(8)).all()
     claims = db.execute(select(QuestClaim).order_by(QuestClaim.at.desc())
                         .limit(10)).scalars().all()
-    counts = {u.id: 0 for u in db.query(User).all()}
-    for uid, in db.execute(select(QuestClaim.user_id)).all():
-        counts[uid] = counts.get(uid, 0) + 1
 
     def when(value):
         return _aware(value).strftime("%d %b %H:%M") if value else ""
 
-    room_opts = "".join('<option value="%s">%s</option>' % (r["key"], esc(r["name"]))
-                        for r in QUEST_ROOMS)
-    battle_rows = "".join(
-        "<tr><td class=mono>%s</td><td>%s</td><td>%s</td><td class=mono>%d</td>"
-        "<td class=mono>%d</td></tr>"
-        % (when(b.at), esc(QUEST_ROOM.get(b.room, {}).get("name", b.room or "")),
-           esc(b.name or b.id), int(b.players or 0), int(b.total or 0))
-        for b in battles) or "<tr><td colspan=5 class=hint>Nothing imported yet.</td></tr>"
-    xp_html = "".join(
-        "<tr><td>@%s</td><td class=mono>%s</td><td class=mono>%d</td><td class=mono>%d</td></tr>"
-        % (esc(names.get(uid, "?")), "{:,}".format(int(xp or 0)), pass_level(int(xp or 0)),
-           counts.get(uid, 0))
-        for uid, xp in xp_rows) or "<tr><td colspan=4 class=hint>No XP yet.</td></tr>"
     claim_rows = "".join(
         "<tr><td class=mono>%s</td><td>@%s</td><td>%s</td><td class=mono>%s</td>"
         "<td class=mono>%d</td></tr>"
-        % (when(c.at), esc(names.get(c.user_id, "?")), esc((quest_spec(c.key) or {}).get("name", c.key)),
+        % (when(c.at), esc(names.get(c.user_id, "?")),
+           esc((quest_spec(c.key) or {}).get("name", c.key)),
            "{:,}".format(int(c.bits or 0)), int(c.xp or 0))
         for c in claims) or "<tr><td colspan=5 class=hint>Nobody has claimed a quest yet.</td></tr>"
-    said = ""
-    if report.get("results"):
-        rows = report["results"]
-        good = sum(1 for r in rows if r.get("ok"))
-        said = ('<p class=hint><b>Last import:</b> %d of %d battles in. %s</p>'
-                % (good, len(rows), " ".join(
-                    esc("%s%s" % ("" if r.get("ok") else "\u2717 ", r.get("note", "")))
-                    for r in rows[:6])))
     alt_rows = []
     for row in alt_requests(db):
         buttons = ""
@@ -5682,42 +5985,17 @@ def quest_admin_card(db) -> str:
     said_alts = meta_get(db, "counter_said", "") or ""
     alts_all = ('<p class=hint style="margin:4px 0 0">%s</p>' % esc(said_alts)) if said_alts else ""
     return """
-<div class="card" style="margin-bottom:18px"><div class=lab>Quests</div>
-  <p class=hint style="margin:6px 0 0">Paste the ids of battles Real Humans played. The site asks
-  Lichess for the team's scores and files them under the room that matches the battle's name:
-  every quest is then measured from those rows, so nothing needs typing twice. One battle counts
-  once however many times it is imported. Players hand in their own battles by clicking the
-  quest they are chasing inside a room.</p>
-  %s
-  <form method=post action="/admin/quests/import" style="margin-top:12px">
-    <div class=lab>Battle ids</div>
-    <textarea name=ids rows=3 placeholder="QCtdnS63, 4eDwGqF2"
-      style="width:100%%;margin:6px 0;font:inherit;background:#0e131c;color:var(--ink);
-      border:1px solid var(--line);border-radius:10px;padding:8px"></textarea>
-    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-      <select name=room style="font:inherit;background:#0e131c;color:var(--ink);
-        border:1px solid var(--line);border-radius:10px;padding:7px">
-        <option value="">Room from the battle's name</option>%s
-      </select>
-      <button class=primary>Import</button>
-      <a class=btn href="/quests">Palace</a>
-      <a class=btn href="/quests/pass">XP Pass</a>
-    </div>
-  </form>
-  <div class=lab style="margin-top:18px">Second accounts</div>
+  <div class=lab>Second accounts</div>
+  <p class=hint style="margin:4px 0 6px">A player can name one account of their own on the
+  counting room. Approving it counts that account's battles for them, past ones included.</p>
   <table style="margin-top:6px"><thead><tr><th>Player</th><th>Second account</th><th>State</th>
   <th>Asked</th><th></th></tr></thead><tbody>%s</tbody></table>%s
-  <div class=lab style="margin-top:14px">XP, top eight</div>
-  <table><thead><tr><th>Player</th><th>XP</th><th>Level</th><th>Claims</th></tr></thead>
-  <tbody>%s</tbody></table>
-  <div class=lab style="margin-top:18px">Battles on record</div>
-  <table><thead><tr><th>When</th><th>Room</th><th>Battle</th><th>Ours</th><th>Points</th></tr>
-  </thead><tbody>%s</tbody></table>
-  <div class=lab style="margin-top:18px">Last claims</div>
+  <div class=lab style="margin-top:18px">Last ten claims</div>
   <table><thead><tr><th>When</th><th>Player</th><th>Quest</th><th>BITS</th><th>XP</th></tr>
   </thead><tbody>%s</tbody></table>
-</div>
-""" % (said, room_opts, alts_html, alts_all, xp_html, battle_rows, claim_rows)
+  <p class=hint style="margin:8px 0 0"><a href="/quests">The palace</a> and
+  <a href="/quests/pass">the XP pass</a> are where the players are.</p>
+""" % (alts_html, alts_all, claim_rows)
 
 
 # ------------------------------------------------------------------------------------- artwork
@@ -11696,7 +11974,12 @@ def current_user(request, db):
         uid = int(blob.get("uid") or 0)
     except (TypeError, ValueError):
         return None
-    return db.get(User, uid) if uid else None
+    user = db.get(User, uid) if uid else None
+    if user is not None:
+        tier = view_tier(request)
+        if tier:
+            user.view_tier = tier      # a plain attribute, never written to the database
+    return user
 
 
 def is_admin(user):
@@ -12055,14 +12338,23 @@ def admin_home(request: Request, db=Depends(get_db)):
         else:
             message = "Admin is the Lichess account @%s. Log in with it." % ADMIN_RAW.strip().lstrip("@")
         return Response(login_page(message), media_type="text/html", status_code=403)
-    since = prizes_since(db)
-    meta = {"bank_synced_at": meta_get(db, "bank_synced_at", ""),
-            "bank_players": len(bank_rows_list(db)),
-            "prizes_since": since.isoformat() if since else "",
-            "jackpot": jackpot_value(db),
-            "me_unlocked": bool(who and who.test_unlocked),
-            "quests": quest_admin_card(db)}
-    return Response(admin_page(admin_rows(db), prize_rows(db), meta), media_type="text/html")
+    rows = admin_rows(db)
+    return Response(admin_hub(rows, prize_rows(db), admin_meta(db, rows, who)),
+                    media_type="text/html")
+
+
+@app.get("/admin/players", response_class=Response)
+def admin_players(request: Request, cut: str = "career", view: str = "spins",
+                  db=Depends(get_db)):
+    """One plain list of everybody, in the columns the admin asked for."""
+    who = admin_guard(request, db)
+    if not who:
+        return Response(login_page("Admin is the Lichess account @%s. Log in with it."
+                                   % ADMIN_RAW.strip().lstrip("@")),
+                        media_type="text/html", status_code=403)
+    rows = admin_rows(db)
+    meta = {"pills": admin_pills(db)}
+    return Response(admin_players_page(rows, cut, view, meta), media_type="text/html")
 
 
 @app.post("/admin/sync")
@@ -12530,16 +12822,26 @@ def quests_room(room: str, request: Request, db=Depends(get_db)):
 
 
 @app.post("/admin/view")
-def admin_view(request: Request, next: str = Form("/"), db=Depends(get_db)):
-    """The switch that lets the admin see the site exactly as a player does."""
+def admin_view(request: Request, next: str = Form("/"), tier: str = Form(""),
+               db=Depends(get_db)):
+    """The switch that lets the admin see the site exactly as a player does.
+
+    `tier` picks a rank to walk round as: empty means the admin's own tier, 1..7 means the
+    palace behaves as it would for somebody at that rank. Nothing is written down; the
+    cookie carries it and it leaves with the cookie.
+    """
     if not real_admin(request, db):
         return Response("forbidden", status_code=403)
     resp = RedirectResponse(safe_next(next), status_code=303)
-    if view_as_player(request):
+    if view_as_player(request) and not tier:
         resp.delete_cookie(VIEW_COOKIE)
-    else:
-        resp.set_cookie(VIEW_COOKIE, "player", httponly=True, samesite="lax",
-                        max_age=43200)
+        return resp
+    try:
+        picked = int(tier or 0)
+    except (TypeError, ValueError):
+        picked = 0
+    value = "player:%d" % picked if 1 <= picked <= len(QUEST_TIERS) else "player"
+    resp.set_cookie(VIEW_COOKIE, value, httponly=True, samesite="lax", max_age=43200)
     return resp
 
 
@@ -12621,29 +12923,3 @@ def split_ids(raw) -> list:
                     out.append(bit)
                 break
     return out
-
-@app.post("/admin/quests/import")
-def admin_quests_import(request: Request, ids: str = Form(""), room: str = Form(""),
-                        db=Depends(get_db)):
-    """Paste a pile of battle ids: one request each to Lichess, every score filed at once."""
-    who = admin_guard(request, db)
-    if not who:
-        return Response("forbidden", status_code=403)
-    wanted = split_ids(ids)
-    results = []
-    for tid in wanted[:24]:
-        try:
-            got = import_battle(db, tid, room=(room or None), by=who.id, pause=0.35)
-            results.append({"ok": True, "note": "%s \u00b7 %s \u00b7 %d of ours \u00b7 %s points"
-                            % (got["name"] or tid, QUEST_ROOM[got["room"]]["name"],
-                               got["players"], "{:,}".format(got["total"]))})
-        except Refused as exc:
-            results.append({"ok": False, "note": "%s: %s" % (tid, exc.message)})
-        except Exception as exc:                          # noqa: BLE001
-            results.append({"ok": False, "note": "%s: %s" % (tid, exc.__class__.__name__)})
-    if not results:
-        results = [{"ok": False, "note": "No battle ids in that box."}]
-    meta_set(db, "quest_report", json.dumps({"at": utcnow().isoformat(), "results": results}))
-    db.commit()
-    return RedirectResponse("/admin", status_code=303)
-
